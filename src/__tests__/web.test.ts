@@ -1,0 +1,894 @@
+import {
+  INTERNAL_AUTOPLAY_TRACK_REQUESTED,
+  INTERNAL_ICY_METADATA_RECEIVED,
+  INTERNAL_IS_PLAYING_CHANGED,
+  INTERNAL_METADATA_CHANGED,
+  INTERNAL_PLAYBACK_ENDED,
+  INTERNAL_PLAYBACK_ERROR,
+  INTERNAL_PLAYBACK_SPEED_CHANGED,
+  INTERNAL_PROGRESS_UPDATE,
+  INTERNAL_QUEUE_CHANGED,
+  INTERNAL_REMOTE_BACKWARD,
+  INTERNAL_REMOTE_FORWARD,
+  INTERNAL_REMOTE_NEXT,
+  INTERNAL_REMOTE_PAUSE,
+  INTERNAL_REMOTE_PLAY,
+  INTERNAL_REMOTE_PREVIOUS,
+  INTERNAL_REMOTE_SEEK,
+  INTERNAL_REMOTE_STOP,
+  INTERNAL_REPEAT_MODE_CHANGED,
+  INTERNAL_SHUFFLE_MODE_CHANGED,
+  INTERNAL_SLEEP_TIMER_COMPLETE,
+  INTERNAL_STATE_CHANGED,
+  INTERNAL_TRACK_CHANGED,
+  INTERNAL_VOLUME_CHANGED,
+} from "../types/events";
+import { PlaybackState, RemoteCommand, RepeatMode } from "../types/options";
+import {
+  classifyMediaError,
+  HtmlAudioEngine,
+  isAbortError,
+  safeDuration,
+} from "../web/engines/HtmlAudioEngine";
+import { MediaSessionController } from "../web/MediaSessionController";
+import {
+  IcyByteDeinterleaver,
+  parseIcyPayload,
+  WebIcyMetadataExtractor,
+} from "../web/utils/WebIcyMetadataExtractor";
+import { WebTrackPlayer } from "../web/WebTrackPlayer";
+
+class MockAudio {
+  static instances: MockAudio[] = [];
+  static nextPlayResult: (() => Promise<void> | undefined) | null = null;
+
+  src = "";
+  preload = "";
+  preservesPitch = false;
+  volume = 1;
+  playbackRate = 1;
+  duration = 120;
+  ended = false;
+  error: MediaError | null = null;
+  buffered: { length: number; end: (index: number) => number } = {
+    length: 1,
+    end: () => 45,
+  };
+  throwOnCurrentTime = false;
+  private _currentTime = 0;
+  private listeners = new Map<string, Set<EventListener>>();
+
+  load = jest.fn();
+  pause = jest.fn();
+  play = jest.fn(() => {
+    if (MockAudio.nextPlayResult) {
+      return MockAudio.nextPlayResult();
+    }
+    return Promise.resolve();
+  });
+
+  constructor() {
+    MockAudio.instances.push(this);
+  }
+
+  get currentTime(): number {
+    return this._currentTime;
+  }
+
+  set currentTime(val: number) {
+    if (this.throwOnCurrentTime) {
+      throw new Error("seek failed");
+    }
+    this._currentTime = val;
+  }
+
+  addEventListener(event: string, handler: EventListener): void {
+    const set = this.listeners.get(event) ?? new Set<EventListener>();
+    set.add(handler);
+    this.listeners.set(event, set);
+  }
+
+  removeEventListener(event: string, handler: EventListener): void {
+    this.listeners.get(event)?.delete(handler);
+  }
+
+  dispatch(event: string): void {
+    this.listeners.get(event)?.forEach((handler) => handler(new Event(event)));
+  }
+
+  listenerCount(event: string): number {
+    return this.listeners.get(event)?.size ?? 0;
+  }
+}
+
+describe("WebTrackPlayer & Web Helpers Comprehensive Tests", () => {
+  const originalAudio = (globalThis as { Audio?: typeof Audio }).Audio;
+  const originalFetch = globalThis.fetch;
+  const originalMediaMetadata = (globalThis as { MediaMetadata?: unknown }).MediaMetadata;
+
+  beforeEach(() => {
+    MockAudio.instances = [];
+    MockAudio.nextPlayResult = null;
+  });
+
+  afterEach(() => {
+    jest.useRealTimers();
+    if (originalAudio === undefined) {
+      delete (globalThis as { Audio?: typeof Audio }).Audio;
+    } else {
+      (globalThis as { Audio?: typeof Audio }).Audio = originalAudio;
+    }
+    globalThis.fetch = originalFetch;
+    if (originalMediaMetadata === undefined) {
+      delete (globalThis as { MediaMetadata?: unknown }).MediaMetadata;
+    } else {
+      (globalThis as { MediaMetadata?: unknown }).MediaMetadata = originalMediaMetadata;
+    }
+  });
+
+  const installMockAudio = () => {
+    (globalThis as { Audio?: unknown }).Audio = MockAudio;
+  };
+
+  const makeStreamResponse = (metaint: string | null, chunks: (Uint8Array | undefined)[]) => {
+    let idx = 0;
+    const reader = {
+      read: jest.fn(async () => {
+        if (idx >= chunks.length) {
+          return { done: true, value: undefined };
+        }
+        return { done: false, value: chunks[idx++] };
+      }),
+      cancel: jest.fn().mockResolvedValue(undefined),
+    };
+    return {
+      headers: {
+        get: (name: string) => (name.toLowerCase() === "icy-metaint" ? metaint : null),
+      },
+      body: { getReader: () => reader },
+      _reader: reader,
+    };
+  };
+
+  const flushPromises = () => new Promise<void>((resolve) => setTimeout(resolve, 0));
+
+  test("safeDuration, classifyMediaError, and isAbortError handle edge cases", () => {
+    expect(safeDuration(NaN)).toBe(0);
+    expect(safeDuration(Infinity)).toBe(0);
+    expect(safeDuration(-5)).toBe(0);
+    expect(safeDuration(123.4)).toBe(123.4);
+
+    expect(classifyMediaError(null)).toBe("unknown");
+    expect(classifyMediaError({ code: 2 } as MediaError)).toBe("network");
+    expect(classifyMediaError({ code: 3 } as MediaError)).toBe("decoding");
+    expect(classifyMediaError({ code: 4 } as MediaError)).toBe("decoding");
+    expect(classifyMediaError({ code: 99 } as MediaError)).toBe("unknown");
+
+    expect(isAbortError({ name: "AbortError" })).toBe(true);
+    expect(isAbortError({ name: "NotAllowedError" })).toBe(false);
+    expect(isAbortError(null)).toBe(false);
+  });
+
+  test("WebTrackPlayer keeps currentIndex aligned across insert/remove/move and clears on stop", () => {
+    const player = new WebTrackPlayer();
+    const queueEvents: { reason: string; tracks: { id: string }[]; playbackOrder: number[] }[] = [];
+    player.addListener(INTERNAL_QUEUE_CHANGED, (evt) => queueEvents.push(evt as never));
+
+    player.setQueue([
+      { id: "a", uri: "a.mp3" },
+      { id: "b", uri: "b.mp3" },
+      { id: "c", uri: "c.mp3" },
+    ]);
+    player.skipTo(1);
+    player.insertTrack(0, { id: "x", uri: "x.mp3" });
+    player.moveTrack(2, 0);
+    player.removeTrack(1);
+
+    const last = queueEvents[queueEvents.length - 1];
+    expect(last.tracks.map((t) => t.id)).toEqual(["b", "a", "c"]);
+
+    player.setSleepTimer(30);
+    player.stop();
+    const stopped = queueEvents[queueEvents.length - 1];
+    expect(stopped.reason).toBe("clear");
+    expect(stopped.tracks).toEqual([]);
+  });
+
+  test("WebTrackPlayer emits volume and playback speed changes with clamping", () => {
+    const player = new WebTrackPlayer();
+    const volumes: number[] = [];
+    const speeds: number[] = [];
+    player.addListener(INTERNAL_VOLUME_CHANGED, (e) =>
+      volumes.push((e as { volume: number }).volume),
+    );
+    player.addListener(INTERNAL_PLAYBACK_SPEED_CHANGED, (e) =>
+      speeds.push((e as { speed: number }).speed),
+    );
+
+    player.setVolume(2);
+    player.setVolume(-1);
+    player.setVolume(0.5);
+    expect(volumes).toEqual([1, 0, 0.5]);
+
+    player.setPlaybackSpeed(5);
+    player.setPlaybackSpeed(0.01);
+    player.setPlaybackSpeed(1.25);
+    expect(speeds).toEqual([2, 0.1, 1.25]);
+  });
+
+  test("WebTrackPlayer Autoplay requests on last track, promotes on next(), and ignores stale requestId", () => {
+    const player = new WebTrackPlayer();
+    let lastReq: { requestId: string; currentIndex: number } | null = null;
+    const transitions: { track: number; reason: string }[] = [];
+
+    player.addListener(INTERNAL_AUTOPLAY_TRACK_REQUESTED, (evt) => {
+      lastReq = evt as { requestId: string; currentIndex: number };
+    });
+    player.addListener(INTERNAL_TRACK_CHANGED, (evt) => {
+      transitions.push(evt as { track: number; reason: string });
+    });
+
+    player.setQueue([
+      { id: "1", uri: "1.mp3" },
+      { id: "2", uri: "2.mp3" },
+    ]);
+    player.setRepeatMode(RepeatMode.Autoplay);
+    player.skipTo(1);
+
+    expect(lastReq).not.toBeNull();
+    const reqId = lastReq!.requestId;
+
+    player.setAutoplayTrack("stale-id", { id: "bad", uri: "bad.mp3" });
+    player.next();
+    expect(transitions.some((t) => t.reason === "autoplay")).toBe(false);
+
+    player.setAutoplayTrack(reqId, { id: "rec", uri: "rec.mp3" });
+    expect(transitions.some((t) => t.reason === "autoplay")).toBe(true);
+  });
+
+  test("WebTrackPlayer sleep timer triggers cleanly and clearSleepTimer cancels it", () => {
+    jest.useFakeTimers();
+    const player = new WebTrackPlayer();
+    const onTimer = jest.fn();
+    player.addListener(INTERNAL_SLEEP_TIMER_COMPLETE, onTimer);
+
+    player.setSleepTimer(5);
+    jest.advanceTimersByTime(5000);
+    expect(onTimer).toHaveBeenCalledTimes(1);
+
+    player.setSleepTimer(5);
+    player.clearSleepTimer();
+    jest.advanceTimersByTime(5000);
+    expect(onTimer).toHaveBeenCalledTimes(1);
+  });
+
+  test("WebTrackPlayer emits PlaybackEnded when declining Autoplay while waiting on next()", () => {
+    const player = new WebTrackPlayer();
+    let reqId = "";
+    const ended = jest.fn();
+
+    player.addListener(INTERNAL_AUTOPLAY_TRACK_REQUESTED, (evt) => {
+      reqId = (evt as { requestId: string }).requestId;
+    });
+    player.addListener(INTERNAL_PLAYBACK_ENDED, ended);
+
+    player.setQueue([{ id: "only", uri: "only.mp3" }]);
+    player.setRepeatMode(RepeatMode.Autoplay);
+    player.skipTo(0);
+
+    player.next();
+    player.setAutoplayTrack(reqId, null);
+    expect(ended).toHaveBeenCalledTimes(1);
+  });
+
+  test("WebTrackPlayer handles missing error listener cleanly", () => {
+    const player = new WebTrackPlayer();
+    const errors: unknown[] = [];
+    player.addListener(INTERNAL_PLAYBACK_ERROR, (e) => errors.push(e));
+    expect(errors).toEqual([]);
+  });
+
+  test("MediaSessionController registers all commands, uses configured intervals, and reasserts once", () => {
+    const handlers = new Map<string, ((details: MediaSessionActionDetails) => void) | null>();
+    const session = {
+      metadata: null as unknown,
+      playbackState: "none",
+      setActionHandler: jest.fn(
+        (action: string, handler: ((d: MediaSessionActionDetails) => void) | null) => {
+          if (action === "stop") {
+            throw new Error("unsupported");
+          }
+          handlers.set(action, handler);
+        },
+      ),
+      setPositionState: jest.fn(),
+    };
+    const emit = jest.fn();
+    const actions = {
+      play: jest.fn(),
+      pause: jest.fn(),
+      stop: jest.fn(),
+      next: jest.fn(),
+      previous: jest.fn(),
+      seekTo: jest.fn(),
+      emit,
+    };
+
+    const controller = new MediaSessionController(actions, session);
+    controller.setCommands({
+      capabilities: [
+        RemoteCommand.PlayPause,
+        RemoteCommand.Stop,
+        RemoteCommand.Next,
+        RemoteCommand.Previous,
+        RemoteCommand.Seek,
+        RemoteCommand.JumpForward,
+        RemoteCommand.JumpBackward,
+      ],
+      forwardInterval: 30,
+      backwardInterval: 10,
+    });
+
+    handlers.get("play")?.({} as MediaSessionActionDetails);
+    handlers.get("pause")?.({} as MediaSessionActionDetails);
+    handlers.get("nexttrack")?.({} as MediaSessionActionDetails);
+    handlers.get("previoustrack")?.({} as MediaSessionActionDetails);
+    handlers.get("seekto")?.({ seekTime: 42 } as MediaSessionActionDetails);
+    handlers.get("seekforward")?.({} as MediaSessionActionDetails);
+    handlers.get("seekbackward")?.({} as MediaSessionActionDetails);
+
+    expect(emit).toHaveBeenCalledWith(INTERNAL_REMOTE_PLAY);
+    expect(emit).toHaveBeenCalledWith(INTERNAL_REMOTE_PAUSE);
+    expect(emit).toHaveBeenCalledWith(INTERNAL_REMOTE_NEXT);
+    expect(emit).toHaveBeenCalledWith(INTERNAL_REMOTE_PREVIOUS);
+    expect(emit).toHaveBeenCalledWith(INTERNAL_REMOTE_SEEK, { position: 42 });
+    expect(emit).toHaveBeenCalledWith(INTERNAL_REMOTE_FORWARD, { interval: 30 });
+    expect(emit).toHaveBeenCalledWith(INTERNAL_REMOTE_BACKWARD, { interval: 10 });
+    expect(emit).not.toHaveBeenCalledWith(INTERNAL_REMOTE_STOP);
+
+    // position state skips invalid duration and clamps position
+    controller.updatePositionState({ duration: 0, position: 5, playbackRate: 1 });
+    expect(session.setPositionState).not.toHaveBeenCalled();
+    controller.updatePositionState({ duration: 100, position: 150, playbackRate: 1 });
+    expect(session.setPositionState).toHaveBeenCalledWith({
+      duration: 100,
+      position: 100,
+      playbackRate: 1,
+    });
+
+    // reassertOnce only runs once until destroy
+    const callCount = session.setActionHandler.mock.calls.length;
+    controller.reassertOnce();
+    const afterFirst = session.setActionHandler.mock.calls.length;
+    expect(afterFirst).toBeGreaterThan(callCount);
+    controller.reassertOnce();
+    expect(session.setActionHandler.mock.calls.length).toBe(afterFirst);
+
+    controller.destroy();
+    expect(session.playbackState).toBe("none");
+    expect(session.metadata).toBeNull();
+  });
+
+  test("IcyByteDeinterleaver parses split chunks, empty length=0 frames, and ignores non-image StreamUrl", () => {
+    const payloads: string[] = [];
+    const metaint = 4;
+    const rawMeta =
+      "StreamTitle='Artist Name - Song Title';StreamUrl='https://example.com/station';";
+    const paddedLen = Math.ceil(rawMeta.length / 16) * 16;
+    const metaBytes = new Uint8Array(paddedLen);
+    metaBytes.set(new TextEncoder().encode(rawMeta));
+
+    // Frame 1: length = 0 (no metadata), Frame 2: real metadata
+    const frame = new Uint8Array(metaint + 1 + metaint + 1 + paddedLen);
+    frame.set([1, 2, 3, 4], 0);
+    frame[metaint] = 0;
+    frame.set([5, 6, 7, 8], metaint + 1);
+    frame[metaint * 2 + 1] = paddedLen / 16;
+    frame.set(metaBytes, metaint * 2 + 2);
+
+    const deinterleaver = new IcyByteDeinterleaver(metaint, (raw) => payloads.push(raw));
+    for (let i = 0; i < frame.length; i += 3) {
+      deinterleaver.push(frame.slice(i, i + 3));
+    }
+
+    expect(payloads).toHaveLength(1);
+    const parsed = parseIcyPayload(payloads[0]);
+    expect(parsed?.artist).toBe("Artist Name");
+    expect(parsed?.title).toBe("Song Title");
+    expect(parsed?.url).toBe("https://example.com/station");
+    expect(parsed?.artwork).toBeUndefined();
+
+    expect(parseIcyPayload("")).toBeNull();
+    expect(parseIcyPayload("NoValidFields=true;")).toBeNull();
+    expect(parseIcyPayload("StreamTitle='OnlyTitle';")).toEqual({
+      title: "OnlyTitle",
+      artist: undefined,
+      artwork: undefined,
+      url: undefined,
+      raw: "StreamTitle='OnlyTitle';",
+    });
+    expect(
+      parseIcyPayload(
+        "StreamTitle='Artist - Song';StreamUrl='https://example.com/cover.jpg?size=large#top';",
+      ),
+    ).toEqual({
+      title: "Song",
+      artist: "Artist",
+      artwork: "https://example.com/cover.jpg?size=large#top",
+      url: "https://example.com/cover.jpg?size=large#top",
+      raw: "StreamTitle='Artist - Song';StreamUrl='https://example.com/cover.jpg?size=large#top';",
+    });
+  });
+
+  test("HtmlAudioEngine handles lifecycle, preload promotion, clamping, errors, and events", async () => {
+    // Without Audio global all methods are safe no-ops
+    delete (globalThis as { Audio?: unknown }).Audio;
+    const noopCallbacks = {
+      onStateChange: jest.fn(),
+      onEnded: jest.fn(),
+      onTimeUpdate: jest.fn(),
+      onError: jest.fn(),
+    };
+    const noopEngine = new HtmlAudioEngine(noopCallbacks);
+    expect(noopEngine.currentTime).toBe(0);
+    expect(noopEngine.duration).toBe(0);
+    noopEngine.load("a.mp3", true);
+    noopEngine.preload("b.mp3");
+    noopEngine.play();
+    noopEngine.pause();
+    noopEngine.stop();
+    noopEngine.seekTo(10);
+    noopEngine.setVolume(0.5);
+    noopEngine.setPlaybackSpeed(1.5);
+    noopEngine.destroy();
+
+    // With MockAudio installed
+    installMockAudio();
+    const callbacks = {
+      onStateChange: jest.fn(),
+      onEnded: jest.fn(),
+      onTimeUpdate: jest.fn(),
+      onError: jest.fn(),
+    };
+    const engine = new HtmlAudioEngine(callbacks);
+    const primary = MockAudio.instances[0];
+
+    expect(engine.currentTime).toBe(0);
+    expect(engine.duration).toBe(120);
+
+    // Load without and with autoplay
+    engine.load("https://example.com/1.mp3", false);
+    expect(primary.src).toBe("https://example.com/1.mp3");
+    expect(primary.load).toHaveBeenCalledTimes(1);
+    expect(primary.play).not.toHaveBeenCalled();
+
+    engine.setVolume(2);
+    engine.setPlaybackSpeed(0.01);
+    engine.load("https://example.com/2.mp3", true);
+    expect(primary.volume).toBe(1);
+    expect(primary.playbackRate).toBe(0.1);
+    expect(primary.play).toHaveBeenCalledTimes(1);
+
+    // DOM event callbacks
+    primary.dispatch("playing");
+    primary.dispatch("waiting");
+    primary.dispatch("canplay");
+    primary.ended = false;
+    primary.dispatch("pause");
+    primary.ended = true;
+    primary.dispatch("pause"); // ignored when ended
+    primary.dispatch("ended");
+    expect(callbacks.onStateChange).toHaveBeenCalledWith("playing");
+    expect(callbacks.onStateChange).toHaveBeenCalledWith("buffering");
+    expect(callbacks.onStateChange).toHaveBeenCalledWith("ready");
+    expect(callbacks.onStateChange).toHaveBeenCalledWith("paused");
+    expect(callbacks.onStateChange).toHaveBeenCalledWith("ended");
+    expect(callbacks.onEnded).toHaveBeenCalledTimes(1);
+
+    // Timeupdate with buffered, empty buffered, and non-finite buffered
+    primary.currentTime = 12;
+    primary.dispatch("timeupdate");
+    expect(callbacks.onTimeUpdate).toHaveBeenLastCalledWith(12, 120, 45);
+    primary.buffered = { length: 0, end: () => 0 };
+    primary.dispatch("timeupdate");
+    expect(callbacks.onTimeUpdate).toHaveBeenLastCalledWith(12, 120, 12);
+    primary.buffered = { length: 1, end: () => NaN };
+    primary.dispatch("timeupdate");
+    expect(callbacks.onTimeUpdate).toHaveBeenLastCalledWith(12, 120, 12);
+
+    // Media errors
+    primary.error = null;
+    primary.dispatch("error");
+    expect(callbacks.onError).toHaveBeenLastCalledWith("unknown", "Playback error");
+    primary.error = { code: 2, message: "net" } as MediaError;
+    primary.dispatch("error");
+    expect(callbacks.onError).toHaveBeenLastCalledWith(
+      "network",
+      "Audio playback error code 2: net",
+    );
+    primary.error = { code: 3, message: "" } as MediaError;
+    primary.dispatch("error");
+    expect(callbacks.onError).toHaveBeenLastCalledWith(
+      "decoding",
+      "Audio playback error code 3: unknown",
+    );
+
+    // Play rejections: AbortError ignored, Error & non-Error reported, undefined return safe
+    MockAudio.nextPlayResult = () =>
+      typeof DOMException !== "undefined"
+        ? Promise.reject(new DOMException("aborted", "AbortError"))
+        : new Promise<void>((_, reject) => {
+            const abortErr = new Error("aborted");
+            abortErr.name = "AbortError";
+            reject(abortErr);
+          });
+    engine.play();
+    await flushPromises();
+    expect(callbacks.onError).toHaveBeenCalledTimes(3);
+
+    MockAudio.nextPlayResult = () => Promise.reject(new Error("blocked"));
+    engine.play();
+    await flushPromises();
+    expect(callbacks.onError).toHaveBeenLastCalledWith("unknown", "Play failure: blocked");
+
+    MockAudio.nextPlayResult = () =>
+      new Promise<void>((_, reject) => {
+        // oxlint-disable-next-line prefer-promise-reject-errors
+        reject("raw failure");
+      });
+    engine.play();
+    await flushPromises();
+    expect(callbacks.onError).toHaveBeenLastCalledWith("unknown", "Play failure: raw failure");
+
+    MockAudio.nextPlayResult = () => undefined;
+    engine.play();
+    MockAudio.nextPlayResult = null;
+
+    // Seek clamping and caught exception
+    engine.seekTo(-5);
+    expect(primary.currentTime).toBe(0);
+    primary.throwOnCurrentTime = true;
+    expect(() => engine.seekTo(50)).not.toThrow();
+    primary.throwOnCurrentTime = false;
+
+    // Pause and stop
+    engine.pause();
+    engine.stop();
+    expect(callbacks.onStateChange).toHaveBeenLastCalledWith("idle");
+
+    // Preload dedup, replace, and promote
+    engine.preload("https://example.com/pre1.mp3");
+    expect(MockAudio.instances).toHaveLength(2);
+    engine.preload("https://example.com/pre1.mp3"); // dedup
+    expect(MockAudio.instances).toHaveLength(2);
+    engine.preload("https://example.com/pre2.mp3"); // replaces pre1
+    expect(MockAudio.instances).toHaveLength(3);
+    const pre2 = MockAudio.instances[2];
+    expect(MockAudio.instances[1].src).toBe("");
+
+    engine.load("https://example.com/pre2.mp3", true);
+    expect(primary.src).toBe("");
+    expect(primary.listenerCount("playing")).toBe(0);
+    expect(pre2.listenerCount("playing")).toBe(1);
+    expect(pre2.play).toHaveBeenCalledTimes(1);
+
+    // Destroy cleans up preload and primary audio
+    engine.preload("https://example.com/pre3.mp3");
+    engine.destroy();
+    expect(pre2.src).toBe("");
+    expect(MockAudio.instances[3].src).toBe("");
+  });
+
+  test("WebTrackPlayer covers playback, navigation, repeat modes, queue mutations, ICY, and errors", async () => {
+    installMockAudio();
+    const player = new WebTrackPlayer();
+    const audio = MockAudio.instances[0];
+
+    const states: { state: PlaybackState; error?: string }[] = [];
+    const playingEvents: boolean[] = [];
+    const transitions: { track: number; reason: string }[] = [];
+    const progressEvents: { position: number; duration: number; bufferedPosition: number }[] = [];
+    const errors: { code: string; message: string; trackIndex?: number }[] = [];
+    const metadataEvents: unknown[] = [];
+    const icyEvents: unknown[] = [];
+    const endedEvents: unknown[] = [];
+    const repeatEvents: RepeatMode[] = [];
+    const shuffleEvents: { isShuffleEnabled: boolean; playbackOrder: number[] }[] = [];
+    let lastAutoplayReq: { requestId: string; currentIndex: number } | null = null;
+
+    player.addListener(INTERNAL_STATE_CHANGED, (e) =>
+      states.push(e as { state: PlaybackState; error?: string }),
+    );
+    player.addListener(INTERNAL_IS_PLAYING_CHANGED, (e) =>
+      playingEvents.push((e as { isPlaying: boolean }).isPlaying),
+    );
+    player.addListener(INTERNAL_TRACK_CHANGED, (e) =>
+      transitions.push(e as { track: number; reason: string }),
+    );
+    player.addListener(INTERNAL_PROGRESS_UPDATE, (e) =>
+      progressEvents.push(e as { position: number; duration: number; bufferedPosition: number }),
+    );
+    player.addListener(INTERNAL_PLAYBACK_ERROR, (e) =>
+      errors.push(e as { code: string; message: string; trackIndex?: number }),
+    );
+    player.addListener(INTERNAL_METADATA_CHANGED, (e) => metadataEvents.push(e));
+    player.addListener(INTERNAL_ICY_METADATA_RECEIVED, (e) => icyEvents.push(e));
+    player.addListener(INTERNAL_PLAYBACK_ENDED, (e) => endedEvents.push(e));
+    player.addListener(INTERNAL_REPEAT_MODE_CHANGED, (e) =>
+      repeatEvents.push((e as { repeatMode: RepeatMode }).repeatMode),
+    );
+    player.addListener(INTERNAL_SHUFFLE_MODE_CHANGED, (e) =>
+      shuffleEvents.push(e as { isShuffleEnabled: boolean; playbackOrder: number[] }),
+    );
+    player.addListener(INTERNAL_AUTOPLAY_TRACK_REQUESTED, (e) => {
+      lastAutoplayReq = e as { requestId: string; currentIndex: number };
+    });
+
+    await player.setup({ updateMetadataFromIcy: true });
+    expect(player.isPlaying()).toBe(false);
+
+    // Empty queue guards
+    player.next();
+    player.previous();
+    player.updateMetadata({ title: "No Track" });
+    player.setSleepTimer(0);
+    player.setSleepTimer(-5);
+    player.setBrowseTree([]);
+    player.setRemoteControls({ capabilities: [RemoteCommand.PlayPause] });
+    player.addTracks([]);
+    player.insertTracks(0, []);
+    player.removeTracks(0, 0);
+    player.skipTo(-1);
+    player.skipTo(99);
+    expect(metadataEvents).toEqual([]);
+
+    // Unstarted queue: play() picks playbackOrder[0]
+    player.addTrack({ id: "t1", uri: "https://example.com/t1.mp3", title: "T1" });
+    player.addTrack({ id: "t2", uri: "https://example.com/t2.mp3", title: "T2" });
+    player.play(); // resumes currentIndex 0
+    expect(audio.play).toHaveBeenCalled();
+
+    // Engine state transitions & timeupdate
+    audio.dispatch("waiting");
+    audio.dispatch("canplay");
+    audio.dispatch("playing");
+    expect(player.isPlaying()).toBe(true);
+    audio.currentTime = 2;
+    audio.dispatch("timeupdate");
+    expect(progressEvents[progressEvents.length - 1]).toEqual({
+      position: 2,
+      duration: 120,
+      bufferedPosition: 45,
+    });
+
+    // pause with queue present -> Ready
+    audio.ended = false;
+    audio.dispatch("pause");
+    expect(player.isPlaying()).toBe(false);
+    expect(states[states.length - 1].state).toBe(PlaybackState.Ready);
+
+    // previous() <= 3s at index 0 with RepeatMode.None seeks to 0
+    audio.currentTime = 2;
+    player.previous();
+    expect(audio.currentTime).toBe(0);
+
+    // previous() > 3s seeks to 0
+    audio.currentTime = 10;
+    player.previous();
+    expect(audio.currentTime).toBe(0);
+
+    // RepeatMode.Queue wraps previous/next
+    player.setRepeatMode(RepeatMode.Queue);
+    player.previous();
+    expect(transitions[transitions.length - 1]).toEqual({ track: 1, reason: "skipped-previous" });
+    player.next();
+    expect(transitions[transitions.length - 1]).toEqual({ track: 0, reason: "skipped-next" });
+
+    // TrackPlayer helper to grab whichever MockAudio currently has listeners attached
+    const currentAudio = () =>
+      MockAudio.instances.find((inst) => inst.listenerCount("ended") > 0) ?? audio;
+
+    // RepeatMode.Track repeats on ended
+    player.setRepeatMode(RepeatMode.Track);
+    currentAudio().dispatch("ended");
+    expect(transitions[transitions.length - 1]).toEqual({ track: 0, reason: "repeated" });
+
+    // RepeatMode.None advances on ended then emits PlaybackEnded
+    player.setRepeatMode("invalid" as never);
+    expect(repeatEvents[repeatEvents.length - 1]).toBe(RepeatMode.None);
+    currentAudio().dispatch("ended");
+    expect(transitions[transitions.length - 1]).toEqual({ track: 1, reason: "completed" });
+    currentAudio().dispatch("ended");
+    expect(endedEvents).toHaveLength(1);
+
+    // RepeatMode.Autoplay promotes on ended when preloading
+    player.setRepeatMode(RepeatMode.Autoplay);
+    expect(lastAutoplayReq).not.toBeNull();
+    player.setAutoplayTrack(lastAutoplayReq!.requestId, {
+      id: "auto1",
+      uri: "https://example.com/auto1.mp3",
+    });
+    currentAudio().dispatch("ended");
+    expect(transitions[transitions.length - 1]).toEqual({ track: 2, reason: "autoplay" });
+
+    // Switch away from Autoplay cancels pending request
+    player.setRepeatMode(RepeatMode.None);
+
+    // Shuffle, reshuffle, replaceTrack, moveTrack no-op, updateMetadata
+    player.setShuffleMode(true);
+    player.reshuffle([2, 0, 1]);
+    expect(shuffleEvents.length).toBeGreaterThanOrEqual(2);
+    player.replaceTrack(0, { id: "t1r", uri: "https://example.com/t1r.mp3", title: "T1R" });
+    player.moveTrack(0, 0); // no-op
+    player.updateMetadata({ title: "Updated Title" });
+    expect(metadataEvents).toHaveLength(1);
+
+    // Remove current track when others remain emits reason "removed"
+    player.skipTo(0);
+    player.removeTrack(0);
+    expect(transitions[transitions.length - 1].reason).toBe("removed");
+
+    // Live track starts ICY extractor and merges metadata
+    const rawMeta = "StreamTitle='DJ - Live Set';";
+    const paddedLen = Math.ceil(rawMeta.length / 16) * 16;
+    const frame = new Uint8Array(4 + 1 + paddedLen);
+    frame[4] = paddedLen / 16;
+    frame.set(new TextEncoder().encode(rawMeta), 5);
+    globalThis.fetch = jest.fn().mockResolvedValue(makeStreamResponse("4", [frame]));
+
+    player.setQueue([
+      { id: "live", uri: "https://example.com/live.mp3", isLive: true, title: "Radio" },
+    ]);
+    player.skipTo(0);
+    await flushPromises();
+    expect(icyEvents).toHaveLength(1);
+    expect(metadataEvents).toHaveLength(2);
+
+    // Playback error event
+    const activeAudio = currentAudio();
+    activeAudio.error = { code: 2, message: "dropped" } as MediaError;
+    activeAudio.dispatch("error");
+    expect(errors).toHaveLength(1);
+    expect(states[states.length - 1].state).toBe(PlaybackState.Error);
+
+    // Removing all tracks stops engine & clears queue; clearQueue resets
+    player.removeTracks(0, 1);
+    player.setQueue([{ id: "last", uri: "https://example.com/last.mp3" }]);
+    player.clearQueue();
+    player.setQueue([]);
+    // Empty queue pause emits Idle
+    const endAudio = currentAudio();
+    endAudio.ended = false;
+    endAudio.dispatch("pause");
+    expect(states[states.length - 1].state).toBe(PlaybackState.Idle);
+    expect(playingEvents).toContain(true);
+    expect(playingEvents).toContain(false);
+  });
+
+  test("WebIcyMetadataExtractor handles streaming, dedup, invalid headers, errors, and abort", async () => {
+    const received: unknown[] = [];
+    const extractor = new WebIcyMetadataExtractor((m) => received.push(m));
+
+    // Empty URL no-op
+    extractor.start("");
+
+    // Missing icy-metaint header
+    globalThis.fetch = jest.fn().mockResolvedValue(makeStreamResponse(null, []));
+    extractor.start("https://example.com/no-header");
+    await flushPromises();
+    expect(received).toHaveLength(0);
+
+    // Invalid icy-metaint header
+    globalThis.fetch = jest.fn().mockResolvedValue(makeStreamResponse("0", []));
+    extractor.start("https://example.com/bad-header");
+    await flushPromises();
+    expect(received).toHaveLength(0);
+
+    // Valid stream with duplicate metadata frame + undefined chunk
+    const rawMeta = "StreamTitle='Band - Track';";
+    const paddedLen = Math.ceil(rawMeta.length / 16) * 16;
+    const frame = new Uint8Array(4 + 1 + paddedLen);
+    frame[4] = paddedLen / 16;
+    frame.set(new TextEncoder().encode(rawMeta), 5);
+    const resp = makeStreamResponse("4", [undefined, frame, frame]);
+    globalThis.fetch = jest.fn().mockResolvedValue(resp);
+    extractor.start("https://example.com/stream");
+    await flushPromises();
+    expect(received).toHaveLength(1);
+    expect(resp._reader.cancel).toHaveBeenCalledTimes(1);
+
+    // Stop resets lastSignature and aborts controller cleanly
+    extractor.stop();
+    globalThis.fetch = jest.fn().mockResolvedValue(makeStreamResponse("4", [frame]));
+    extractor.start("https://example.com/stream");
+    await flushPromises();
+    expect(received).toHaveLength(2);
+
+    // Fetch rejection is swallowed cleanly
+    globalThis.fetch = jest.fn().mockRejectedValue(new Error("CORS blocked"));
+    extractor.start("https://example.com/cors");
+    await flushPromises();
+    extractor.stop();
+  });
+
+  test("MediaSessionController handles null session, null metadata, fallbacks, and Stop handler", () => {
+    const actions = {
+      play: jest.fn(),
+      pause: jest.fn(),
+      stop: jest.fn(),
+      next: jest.fn(),
+      previous: jest.fn(),
+      seekTo: jest.fn(),
+      emit: jest.fn(),
+    };
+
+    // Null session: all methods safely no-op
+    const nullController = new MediaSessionController(actions, null);
+    nullController.setCommands({ capabilities: [RemoteCommand.PlayPause] });
+    nullController.updateMetadata({ id: "1", uri: "a.mp3" });
+    nullController.updatePlaybackState("playing");
+    nullController.updatePositionState({ duration: 100, position: 10, playbackRate: 1 });
+    nullController.reassertOnce();
+    nullController.destroy();
+
+    // Active session with MediaMetadata undefined, Stop handler enabled, and throwing setPositionState
+    delete (globalThis as { MediaMetadata?: unknown }).MediaMetadata;
+    const handlers = new Map<string, ((d: MediaSessionActionDetails) => void) | null>();
+    const session = {
+      metadata: null as unknown,
+      playbackState: "none",
+      setActionHandler: jest.fn(
+        (action: string, handler: ((d: MediaSessionActionDetails) => void) | null) => {
+          handlers.set(action, handler);
+        },
+      ),
+      setPositionState: jest.fn(() => {
+        throw new Error("out of range");
+      }),
+    };
+
+    const controller = new MediaSessionController(actions, session);
+    controller.setCommands({}); // undefined capabilities
+    controller.setCommands({
+      capabilities: [
+        RemoteCommand.Stop,
+        RemoteCommand.Seek,
+        RemoteCommand.JumpForward,
+        RemoteCommand.JumpBackward,
+      ],
+    });
+    handlers.get("stop")?.({} as MediaSessionActionDetails);
+    handlers.get("seekto")?.({ seekTime: -10 } as MediaSessionActionDetails);
+    handlers.get("seekforward")?.({ seekOffset: 25 } as MediaSessionActionDetails);
+    handlers.get("seekbackward")?.({ seekOffset: 15 } as MediaSessionActionDetails);
+
+    expect(actions.emit).toHaveBeenCalledWith(INTERNAL_REMOTE_STOP);
+    expect(actions.stop).toHaveBeenCalledTimes(1);
+    expect(actions.emit).toHaveBeenCalledWith(INTERNAL_REMOTE_SEEK, { position: 0 });
+    expect(actions.emit).toHaveBeenCalledWith(INTERNAL_REMOTE_FORWARD, { interval: 25 });
+    expect(actions.emit).toHaveBeenCalledWith(INTERNAL_REMOTE_BACKWARD, { interval: 15 });
+
+    // Artwork string vs omitted, and null metadata
+    controller.updateMetadata({ id: "1", uri: "a.mp3", artwork: "https://example.com/art.png" });
+    expect(session.metadata).toEqual({
+      title: "",
+      artist: "",
+      album: "",
+      artwork: [{ src: "https://example.com/art.png" }],
+    });
+    controller.updateMetadata({ id: "2", uri: "b.mp3", title: "No Art" });
+    expect(session.metadata).toEqual({
+      title: "No Art",
+      artist: "",
+      album: "",
+      artwork: [],
+    });
+    controller.updateMetadata(null);
+    expect(session.metadata).toBeNull();
+
+    // Throwing setPositionState is swallowed
+    expect(() =>
+      controller.updatePositionState({ duration: 100, position: 10, playbackRate: 0 }),
+    ).not.toThrow();
+  });
+});

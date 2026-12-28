@@ -1,0 +1,9 @@
+{
+  "platforms": ["apple", "android", "web"],
+  "apple": {
+    "modules": ["ExpoTrackPlayerModule"]
+  },
+  "android": {
+    "modules": ["expo.modules.trackplayer.ExpoTrackPlayerModule"]
+  }
+}

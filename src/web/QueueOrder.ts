@@ -1,0 +1,264 @@
+import { RepeatMode, type QueueChangedReason, type Track } from "../types/options";
+
+/**
+ * Pure queue, playback-order, and shuffle state manager.
+ * Keeps `currentIndex` as a canonical index inside `tracks` at all times.
+ */
+export class QueueOrder {
+  tracks: Track[] = [];
+  playbackOrder: number[] = [];
+  currentIndex = -1;
+  isShuffle = false;
+  version = 0;
+
+  get currentTrack(): Track | null {
+    return this.currentIndex >= 0 ? (this.tracks[this.currentIndex] ?? null) : null;
+  }
+
+  isLastInPlaybackOrder(): boolean {
+    if (this.playbackOrder.length === 0 || this.currentIndex < 0) {
+      return false;
+    }
+    return this.playbackOrder.indexOf(this.currentIndex) === this.playbackOrder.length - 1;
+  }
+
+  getNextIndex(repeatMode: RepeatMode): number | null {
+    if (this.playbackOrder.length === 0) {
+      return null;
+    }
+    const orderIdx = this.playbackOrder.indexOf(this.currentIndex);
+    if (orderIdx >= 0 && orderIdx + 1 < this.playbackOrder.length) {
+      return this.playbackOrder[orderIdx + 1];
+    }
+    if (repeatMode === RepeatMode.Queue) {
+      return this.playbackOrder[0];
+    }
+    return null;
+  }
+
+  getPreviousIndex(repeatMode: RepeatMode): number | null {
+    if (this.playbackOrder.length === 0) {
+      return null;
+    }
+    const orderIdx = this.playbackOrder.indexOf(this.currentIndex);
+    if (orderIdx > 0) {
+      return this.playbackOrder[orderIdx - 1];
+    }
+    if (repeatMode === RepeatMode.Queue) {
+      return this.playbackOrder[this.playbackOrder.length - 1];
+    }
+    return null;
+  }
+
+  setQueue(tracks: Track[]): QueueChangedReason {
+    const reason: QueueChangedReason =
+      tracks.length === 0 ? "clear" : this.tracks.length === 0 ? "add" : "replace";
+    this.tracks = [...tracks];
+    this.currentIndex = tracks.length > 0 ? 0 : -1;
+    this.rebuildOrder();
+    if (tracks.length > 0 && this.isShuffle) {
+      this.currentIndex = this.playbackOrder[0];
+    }
+    this.version++;
+    return reason;
+  }
+
+  addTracks(tracks: Track[]): boolean {
+    if (tracks.length === 0) {
+      return false;
+    }
+    const start = this.tracks.length;
+    this.tracks.push(...tracks);
+    for (let i = 0; i < tracks.length; i++) {
+      this.playbackOrder.push(start + i);
+    }
+    if (this.currentIndex < 0) {
+      this.currentIndex = 0;
+    }
+    this.version++;
+    return true;
+  }
+
+  insertTracks(index: number, tracks: Track[]): boolean {
+    if (tracks.length === 0) {
+      return false;
+    }
+    const insertAt = Math.max(0, Math.min(index, this.tracks.length));
+    this.tracks.splice(insertAt, 0, ...tracks);
+
+    this.playbackOrder = this.playbackOrder.map((idx) =>
+      idx >= insertAt ? idx + tracks.length : idx,
+    );
+    const inserted = tracks.map((_, i) => insertAt + i);
+    if (this.isShuffle) {
+      const orderPos = this.playbackOrder.indexOf(this.currentIndex);
+      this.playbackOrder.splice(
+        orderPos >= 0 ? orderPos + 1 : this.playbackOrder.length,
+        0,
+        ...inserted,
+      );
+    } else {
+      this.playbackOrder = this.tracks.map((_, i) => i);
+    }
+
+    if (this.currentIndex < 0) {
+      this.currentIndex = 0;
+    } else if (insertAt <= this.currentIndex) {
+      this.currentIndex += tracks.length;
+    }
+    this.version++;
+    return true;
+  }
+
+  removeTracks(fromIndex: number, toIndex: number): { changed: boolean; removedCurrent: boolean } {
+    const safeFrom = Math.max(0, Math.min(fromIndex, this.tracks.length));
+    const safeTo = Math.max(safeFrom, Math.min(toIndex, this.tracks.length));
+    const removeCount = safeTo - safeFrom;
+    if (removeCount === 0) {
+      return { changed: false, removedCurrent: false };
+    }
+
+    const prevOrderPos = Math.max(0, this.playbackOrder.indexOf(this.currentIndex));
+    const removedCurrent = this.currentIndex >= safeFrom && this.currentIndex < safeTo;
+
+    this.tracks.splice(safeFrom, removeCount);
+    this.playbackOrder = this.isShuffle
+      ? this.playbackOrder
+          .filter((idx) => idx < safeFrom || idx >= safeTo)
+          .map((idx) => (idx >= safeTo ? idx - removeCount : idx))
+      : this.tracks.map((_, i) => i);
+
+    if (this.tracks.length === 0) {
+      this.currentIndex = -1;
+    } else if (removedCurrent) {
+      this.currentIndex = this.playbackOrder[Math.min(prevOrderPos, this.playbackOrder.length - 1)];
+    } else if (this.currentIndex >= safeTo) {
+      this.currentIndex -= removeCount;
+    }
+    this.version++;
+    return { changed: true, removedCurrent };
+  }
+
+  replaceTracks(fromIndex: number, toIndex: number, tracks: Track[]): void {
+    const safeFrom = Math.max(0, Math.min(fromIndex, this.tracks.length));
+    const safeTo = Math.max(safeFrom, Math.min(toIndex, this.tracks.length));
+    this.tracks.splice(safeFrom, safeTo - safeFrom, ...tracks);
+
+    if (this.tracks.length === 0) {
+      this.playbackOrder = [];
+      this.currentIndex = -1;
+    } else if (!this.isShuffle) {
+      this.playbackOrder = this.tracks.map((_, i) => i);
+      this.currentIndex = Math.max(
+        0,
+        Math.min(this.currentIndex < 0 ? 0 : this.currentIndex, this.tracks.length - 1),
+      );
+    } else {
+      const valid = this.playbackOrder.filter((i) => i < this.tracks.length);
+      const seen = new Set(valid);
+      for (let i = 0; i < this.tracks.length; i++) {
+        if (!seen.has(i)) {
+          valid.push(i);
+        }
+      }
+      this.playbackOrder = valid;
+      if (this.currentIndex < 0 || this.currentIndex >= this.tracks.length) {
+        this.currentIndex = this.playbackOrder[0];
+      }
+    }
+    this.version++;
+  }
+
+  moveTrack(fromIndex: number, toIndex: number): boolean {
+    if (
+      fromIndex < 0 ||
+      fromIndex >= this.tracks.length ||
+      toIndex < 0 ||
+      toIndex >= this.tracks.length ||
+      fromIndex === toIndex
+    ) {
+      return false;
+    }
+
+    const [item] = this.tracks.splice(fromIndex, 1);
+    this.tracks.splice(toIndex, 0, item);
+
+    const remap = (idx: number): number => {
+      if (idx === fromIndex) {
+        return toIndex;
+      }
+      if (fromIndex < toIndex && idx > fromIndex && idx <= toIndex) {
+        return idx - 1;
+      }
+      if (fromIndex > toIndex && idx >= toIndex && idx < fromIndex) {
+        return idx + 1;
+      }
+      return idx;
+    };
+
+    if (this.currentIndex >= 0) {
+      this.currentIndex = remap(this.currentIndex);
+    }
+    this.playbackOrder = this.isShuffle
+      ? this.playbackOrder.map(remap)
+      : this.tracks.map((_, i) => i);
+    this.version++;
+    return true;
+  }
+
+  setShuffle(enabled: boolean): void {
+    this.isShuffle = Boolean(enabled);
+    this.rebuildOrder();
+    this.version++;
+  }
+
+  reshuffle(order?: number[]): void {
+    this.isShuffle = true;
+    if (this.tracks.length === 0) {
+      this.playbackOrder = [];
+      this.version++;
+      return;
+    }
+
+    if (Array.isArray(order)) {
+      const valid = order
+        .filter(
+          (i) => typeof i === "number" && Number.isInteger(i) && i >= 0 && i < this.tracks.length,
+        )
+        .filter((i, idx, arr) => arr.indexOf(i) === idx);
+      if (valid.length === this.tracks.length) {
+        this.playbackOrder = valid;
+        this.version++;
+        return;
+      }
+    }
+
+    this.rebuildOrder();
+    this.version++;
+  }
+
+  clear(): void {
+    this.tracks = [];
+    this.playbackOrder = [];
+    this.currentIndex = -1;
+    this.version++;
+  }
+
+  private rebuildOrder(): void {
+    let nextOrder = this.tracks.map((_, i) => i);
+    if (this.isShuffle) {
+      const hasCurrent = this.currentIndex >= 0 && this.currentIndex < this.tracks.length;
+      if (hasCurrent) {
+        nextOrder = nextOrder.filter((i) => i !== this.currentIndex);
+      }
+      for (let i = nextOrder.length - 1; i > 0; i--) {
+        const j = Math.floor(Math.random() * (i + 1));
+        [nextOrder[i], nextOrder[j]] = [nextOrder[j], nextOrder[i]];
+      }
+      if (hasCurrent) {
+        nextOrder.unshift(this.currentIndex);
+      }
+    }
+    this.playbackOrder = nextOrder;
+  }
+}

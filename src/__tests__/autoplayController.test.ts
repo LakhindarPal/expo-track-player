@@ -1,0 +1,239 @@
+import { RepeatMode, type Track } from "../types/options";
+import { AutoplayController, type AutoplayCallbacks } from "../web/AutoplayController";
+
+const track = (id: string): Track => ({ id, uri: `${id}.mp3` });
+
+function createHarness(waitTimeoutMs = 10_000) {
+  const callbacks: jest.Mocked<AutoplayCallbacks> = {
+    onRequestTrack: jest.fn(),
+    onPreload: jest.fn(),
+    onCancelPreload: jest.fn(),
+    onPromote: jest.fn(),
+    onWaitingForNext: jest.fn(),
+    onEndedWithoutTrack: jest.fn(),
+  };
+  const controller = new AutoplayController(callbacks, waitTimeoutMs);
+  return { controller, callbacks };
+}
+
+describe("AutoplayController Edge Cases", () => {
+  afterEach(() => {
+    jest.useRealTimers();
+  });
+
+  test("does not request when mode is not Autoplay, index < 0, or not last track", () => {
+    const { controller, callbacks } = createHarness();
+
+    controller.evaluate({
+      repeatMode: RepeatMode.Queue,
+      currentIndex: 0,
+      currentTrack: track("1"),
+      queueVersion: 1,
+      isLastInPlaybackOrder: true,
+    });
+    controller.evaluate({
+      repeatMode: RepeatMode.Autoplay,
+      currentIndex: -1,
+      currentTrack: null,
+      queueVersion: 1,
+      isLastInPlaybackOrder: true,
+    });
+    controller.evaluate({
+      repeatMode: RepeatMode.Autoplay,
+      currentIndex: 0,
+      currentTrack: track("1"),
+      queueVersion: 1,
+      isLastInPlaybackOrder: false,
+    });
+
+    expect(callbacks.onRequestTrack).not.toHaveBeenCalled();
+    expect(controller.state).toBe("inactive");
+  });
+
+  test("requests once and deduplicates identical (trackId, queueVersion)", () => {
+    const { controller, callbacks } = createHarness();
+    const params = {
+      repeatMode: RepeatMode.Autoplay,
+      currentIndex: 1,
+      currentTrack: track("last"),
+      queueVersion: 3,
+      isLastInPlaybackOrder: true,
+    };
+
+    controller.evaluate(params);
+    controller.evaluate(params);
+
+    expect(callbacks.onRequestTrack).toHaveBeenCalledTimes(1);
+    expect(controller.state).toBe("requested");
+
+    // Switching away from Autoplay cancels active request
+    controller.evaluate({ ...params, repeatMode: RepeatMode.None });
+    expect(controller.state).toBe("inactive");
+  });
+
+  test("preloads on valid setTrack and ignores stale or duplicate requestIds", () => {
+    const { controller, callbacks } = createHarness();
+    controller.evaluate({
+      repeatMode: RepeatMode.Autoplay,
+      currentIndex: 0,
+      currentTrack: track("1"),
+      queueVersion: 1,
+      isLastInPlaybackOrder: true,
+    });
+    const reqId = callbacks.onRequestTrack.mock.calls[0][0];
+
+    controller.setTrack("wrong-id", track("stale"));
+    expect(callbacks.onPreload).not.toHaveBeenCalled();
+    expect(controller.state).toBe("requested");
+
+    controller.setTrack(reqId, track("rec"));
+    expect(controller.state).toBe("preloading");
+    expect(callbacks.onPreload).toHaveBeenCalledWith(track("rec"));
+
+    // Subsequent call for same ID after becoming preloading still validates against activeRequestId
+    controller.setTrack("another-stale", track("stale2"));
+    expect(controller.pendingTrack?.id).toBe("rec");
+  });
+
+  test("declining with null transitions to exhausted when idle and ends queue when waiting-for-next", () => {
+    const { controller, callbacks } = createHarness();
+    controller.evaluate({
+      repeatMode: RepeatMode.Autoplay,
+      currentIndex: 0,
+      currentTrack: track("1"),
+      queueVersion: 1,
+      isLastInPlaybackOrder: true,
+    });
+    const req1 = callbacks.onRequestTrack.mock.calls[0][0];
+    controller.setTrack(req1, null);
+    expect(controller.state).toBe("exhausted");
+    expect(callbacks.onEndedWithoutTrack).not.toHaveBeenCalled();
+    expect(controller.onQueueEnded()).toBe(false);
+
+    // Cancel and re-request, then press next() before declining
+    controller.cancel();
+    controller.evaluate({
+      repeatMode: RepeatMode.Autoplay,
+      currentIndex: 0,
+      currentTrack: track("1"),
+      queueVersion: 2,
+      isLastInPlaybackOrder: true,
+    });
+    const req2 = callbacks.onRequestTrack.mock.calls[1][0];
+    expect(controller.onManualNext()).toBe(true);
+    expect(controller.state).toBe("waiting-for-next");
+    expect(callbacks.onWaitingForNext).toHaveBeenCalledTimes(1);
+    // Repeated next() while waiting is idempotent
+    expect(controller.onManualNext()).toBe(true);
+    expect(callbacks.onWaitingForNext).toHaveBeenCalledTimes(1);
+
+    controller.setTrack(req2, null);
+    expect(controller.state).toBe("inactive");
+    expect(callbacks.onEndedWithoutTrack).toHaveBeenCalledTimes(1);
+  });
+
+  test("onManualNext promotes immediately when preloading or after async response arrives", () => {
+    const { controller, callbacks } = createHarness();
+    controller.evaluate({
+      repeatMode: RepeatMode.Autoplay,
+      currentIndex: 0,
+      currentTrack: track("1"),
+      queueVersion: 1,
+      isLastInPlaybackOrder: true,
+    });
+    const req1 = callbacks.onRequestTrack.mock.calls[0][0];
+    controller.setTrack(req1, track("rec1"));
+
+    expect(controller.onManualNext()).toBe(true);
+    expect(callbacks.onPromote).toHaveBeenCalledWith(track("rec1"));
+    expect(controller.state).toBe("inactive");
+
+    // Now test waiting path
+    controller.evaluate({
+      repeatMode: RepeatMode.Autoplay,
+      currentIndex: 1,
+      currentTrack: track("rec1"),
+      queueVersion: 2,
+      isLastInPlaybackOrder: true,
+    });
+    const req2 = callbacks.onRequestTrack.mock.calls[1][0];
+    expect(controller.onManualNext()).toBe(true);
+    expect(controller.state).toBe("waiting-for-next");
+
+    controller.setTrack(req2, track("rec2"));
+    expect(callbacks.onPromote).toHaveBeenCalledWith(track("rec2"));
+    expect(controller.state).toBe("inactive");
+  });
+
+  test("waiting-for-next safety timeout ends playback if listener never responds", () => {
+    jest.useFakeTimers();
+    const { controller, callbacks } = createHarness(5000);
+
+    controller.evaluate({
+      repeatMode: RepeatMode.Autoplay,
+      currentIndex: 0,
+      currentTrack: track("1"),
+      queueVersion: 1,
+      isLastInPlaybackOrder: true,
+    });
+    controller.onManualNext();
+    expect(controller.state).toBe("waiting-for-next");
+
+    jest.advanceTimersByTime(4999);
+    expect(callbacks.onEndedWithoutTrack).not.toHaveBeenCalled();
+
+    jest.advanceTimersByTime(1);
+    expect(callbacks.onEndedWithoutTrack).toHaveBeenCalledTimes(1);
+    expect(controller.state).toBe("inactive");
+  });
+
+  test("cancel drops preload, clears timeout, and invalidates pending requestId", () => {
+    jest.useFakeTimers();
+    const { controller, callbacks } = createHarness(5000);
+
+    controller.evaluate({
+      repeatMode: RepeatMode.Autoplay,
+      currentIndex: 0,
+      currentTrack: track("1"),
+      queueVersion: 1,
+      isLastInPlaybackOrder: true,
+    });
+    const req1 = callbacks.onRequestTrack.mock.calls[0][0];
+    controller.setTrack(req1, track("rec"));
+    controller.cancel();
+    expect(callbacks.onCancelPreload).toHaveBeenCalledTimes(1);
+    expect(controller.state).toBe("inactive");
+
+    // Timeout after cancel must not fire
+    controller.evaluate({
+      repeatMode: RepeatMode.Autoplay,
+      currentIndex: 0,
+      currentTrack: track("1"),
+      queueVersion: 2,
+      isLastInPlaybackOrder: true,
+    });
+    controller.onManualNext();
+    controller.cancel();
+    jest.advanceTimersByTime(10_000);
+    expect(callbacks.onEndedWithoutTrack).not.toHaveBeenCalled();
+  });
+
+  test("onQueueEnded promotes only when preloading", () => {
+    const { controller, callbacks } = createHarness();
+    expect(controller.onQueueEnded()).toBe(false);
+
+    controller.evaluate({
+      repeatMode: RepeatMode.Autoplay,
+      currentIndex: 0,
+      currentTrack: track("1"),
+      queueVersion: 1,
+      isLastInPlaybackOrder: true,
+    });
+    const req = callbacks.onRequestTrack.mock.calls[0][0];
+    expect(controller.onQueueEnded()).toBe(false);
+
+    controller.setTrack(req, track("rec"));
+    expect(controller.onQueueEnded()).toBe(true);
+    expect(callbacks.onPromote).toHaveBeenCalledWith(track("rec"));
+  });
+});

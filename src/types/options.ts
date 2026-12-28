@@ -1,0 +1,179 @@
+export interface Track {
+  id: string;
+  uri: string | number;
+  headers?: Record<string, string>;
+  title?: string;
+  artist?: string;
+  album?: string;
+  artwork?: string | number;
+  duration?: number;
+  isLive?: boolean;
+  mimeType?: string;
+  extras?: Record<string, unknown>;
+}
+
+export interface SetupOptions {
+  contentType?: "music" | "speech";
+  pauseOnDisconnect?: boolean;
+  audioMixing?: "exclusive" | "mix";
+  updateMetadataFromIcy?: boolean;
+}
+
+export interface IcyMetadataEvent {
+  title?: string;
+  artist?: string;
+  album?: string;
+  artwork?: string;
+  url?: string;
+  raw?: string;
+}
+
+export interface RemoteControlConfig {
+  capabilities: RemoteCommand[];
+  forwardInterval?: number;
+  backwardInterval?: number;
+  isLiveStream?: boolean;
+}
+
+export interface AudioMetadata {
+  title?: string;
+  artist?: string;
+  album?: string;
+  artwork?: string | number;
+}
+
+export interface BrowseNode {
+  id: string;
+  title: string;
+  subtitle?: string;
+  artwork?: string | number;
+  track?: Track;
+  extras?: Record<string, unknown>;
+  children?: BrowseNode[];
+}
+
+export interface Progress {
+  position: number;
+  buffered: number;
+  duration: number;
+}
+
+export interface NowPlaying {
+  index: number;
+  track: Track | null;
+}
+
+export const PlaybackState = {
+  Idle: "idle",
+  Ready: "ready",
+  Buffering: "buffering",
+  Ended: "ended",
+  Error: "error",
+} as const;
+
+export type PlaybackState = (typeof PlaybackState)[keyof typeof PlaybackState];
+
+export const RepeatMode = {
+  None: "none",
+  Track: "track",
+  Queue: "queue",
+  Autoplay: "autoplay",
+} as const;
+
+export type RepeatMode = (typeof RepeatMode)[keyof typeof RepeatMode];
+
+export const RemoteCommand = {
+  PlayPause: "play-pause",
+  Next: "next",
+  Previous: "previous",
+  Stop: "stop",
+  Seek: "seek",
+  JumpForward: "jump-forward",
+  JumpBackward: "jump-backward",
+} as const;
+
+export type RemoteCommand = (typeof RemoteCommand)[keyof typeof RemoteCommand];
+
+export type ErrorCode = "network" | "decoding" | "timeout" | "unknown";
+
+export type TrackChangedReason =
+  | "completed"
+  | "skipped-next"
+  | "skipped-previous"
+  | "skipped-to"
+  | "removed"
+  | "replaced"
+  | "moved"
+  | "repeated"
+  | "autoplay";
+
+export type QueueChangedReason =
+  | "add"
+  | "insert"
+  | "remove"
+  | "replace"
+  | "clear"
+  | "move"
+  | "reshuffle"
+  | "autoplay";
+
+export interface PlaybackStateChangedEvent {
+  previousState: PlaybackState;
+  currentState: PlaybackState;
+}
+
+export interface IsPlayingChangedEvent {
+  isPlaying: boolean;
+}
+
+export interface MetadataChangedEvent {
+  metadata: AudioMetadata;
+}
+
+export interface PlaybackErrorEvent {
+  code: ErrorCode;
+  message: string;
+  trackIndex?: number;
+  track?: Track;
+}
+
+export interface TrackChangedEvent {
+  previousIndex: number;
+  previousTrack: Track | null;
+  currentIndex: number;
+  currentTrack: Track | null;
+  reason: TrackChangedReason;
+}
+
+export interface QueueChangedEvent {
+  queue: Track[];
+  playbackOrder: number[];
+  reason: QueueChangedReason;
+}
+
+export interface PlaybackEndedEvent {
+  lastIndex: number;
+  lastTrack: Track | null;
+}
+
+export interface AutoplayTrackRequestedEvent {
+  lastTrack: Track | null;
+  queue: Track[];
+  /**
+   * Single-use, request-scoped callback to supply the recommended track
+   * (or pass `null` to end playback normally when the queue finishes).
+   */
+  setAutoplayTrack: (track: Track | null) => void;
+}
+
+export interface RemoteSeekEvent {
+  position: number;
+}
+
+export interface RemoteForwardEvent {
+  interval: number;
+}
+
+export interface RemoteBackwardEvent {
+  interval: number;
+}

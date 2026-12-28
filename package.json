@@ -1,0 +1,113 @@
+{
+  "name": "expo-track-player",
+  "version": "0.1.0",
+  "description": "Feature-rich audio playback library for Expo",
+  "keywords": [
+    "airplay",
+    "android-auto",
+    "audio-player",
+    "audio-streaming",
+    "autoplay",
+    "avqueueplayer",
+    "background-audio",
+    "background-playback",
+    "carplay",
+    "exoplayer",
+    "expo",
+    "expo-audio",
+    "expo-module",
+    "gapless-playback",
+    "hls",
+    "icy-metadata",
+    "lock-screen-controls",
+    "media-controls",
+    "media-player",
+    "media-session",
+    "media3",
+    "music-player",
+    "playlist",
+    "podcast-player",
+    "radio",
+    "react-native",
+    "react-native-track-player",
+    "sleep-timer",
+    "track-player"
+  ],
+  "homepage": "https://github.com/LakhindarPal/expo-track-player#readme",
+  "bugs": {
+    "url": "https://github.com/LakhindarPal/expo-track-player/issues"
+  },
+  "license": "MIT",
+  "author": "Lakhindar Pal (https://github.com/LakhindarPal)",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/LakhindarPal/expo-track-player.git"
+  },
+  "files": [
+    "build",
+    "android",
+    "!android/build",
+    "!android/.gradle",
+    "!android/.cxx",
+    "!android/src/test",
+    "!android/src/androidTest",
+    "ios",
+    "!ios/Tests",
+    "plugin/build",
+    "README.md",
+    "LICENSE",
+    "expo-module.config.json",
+    "app.plugin.js"
+  ],
+  "sideEffects": false,
+  "main": "build/index.js",
+  "types": "build/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./build/index.d.ts",
+      "default": "./build/index.js"
+    },
+    "./app.plugin.js": "./app.plugin.js",
+    "./app.plugin": "./app.plugin.js",
+    "./package.json": "./package.json"
+  },
+  "publishConfig": {
+    "access": "public",
+    "tag": "alpha"
+  },
+  "scripts": {
+    "build": "bun scripts/build.ts",
+    "clean": "bun scripts/clean.ts",
+    "lint": "oxlint .",
+    "fmt": "oxfmt .",
+    "test": "bun scripts/test.ts",
+    "prepare": "bun scripts/prepare.ts",
+    "open:ios": "bun scripts/open-ios.ts",
+    "open:android": "bun scripts/open-android.ts",
+    "prepublishOnly": "npm run prepare"
+  },
+  "devDependencies": {
+    "@babel/core": "^7.29.7",
+    "@testing-library/react-native": "^14.2.0",
+    "@types/jest": "^30.0.0",
+    "@types/react": "~19.3.4",
+    "babel-preset-expo": "~58.0.32",
+    "expo": "^58.1.5",
+    "expo-asset": "~58.0.21",
+    "jest": "~30.5.2",
+    "jest-expo": "~58.0.18",
+    "oxfmt": "^0.85.0",
+    "oxlint": "^1.100.0",
+    "oxlint-config-universe": "^0.2.0",
+    "react": "19.3.0",
+    "react-native": "0.88.2",
+    "test-renderer": "^1.3.4",
+    "typescript": "~6.0.3"
+  },
+  "peerDependencies": {
+    "expo": "*",
+    "expo-asset": "*",
+    "react": "*",
+    "react-native": "*"
+  }
+}

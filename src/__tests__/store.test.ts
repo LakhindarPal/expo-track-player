@@ -1,0 +1,124 @@
+import { store } from "../state/store";
+import { PlaybackState, RepeatMode, Track } from "../types";
+
+describe("TrackPlayerStore Unit & Stress Tests", () => {
+  beforeEach(() => {
+    store.reset();
+  });
+
+  test("initial state defaults", () => {
+    expect(store.getPlaybackStateSnapshot()).toBe(PlaybackState.Idle);
+    expect(store.getIsPlayingSnapshot()).toBe(false);
+    expect(store.getProgressSnapshot()).toEqual({ position: 0, buffered: 0, duration: 0 });
+    expect(store.getNowPlayingSnapshot()).toBe(-1);
+    expect(store.getQueueSnapshot()).toEqual([]);
+    expect(store.getPlaybackOrderSnapshot()).toEqual([]);
+    expect(store.getVolumeSnapshot()).toBe(1.0);
+    expect(store.getPlaybackSpeedSnapshot()).toBe(1.0);
+    expect(store.getShuffleModeSnapshot()).toBe(false);
+    expect(store.getRepeatModeSnapshot()).toBe(RepeatMode.None);
+    expect(store.getSleepTimerEndSnapshot()).toBeNull();
+  });
+
+  test("subscriber receives notifications on state updates", () => {
+    const listener = jest.fn();
+    const unsubscribe = store.subscribe(listener);
+
+    store.updatePlaybackState(PlaybackState.Ready);
+    expect(listener).toHaveBeenCalledTimes(1);
+    expect(store.getPlaybackStateSnapshot()).toBe(PlaybackState.Ready);
+
+    store.updatePlaybackState(PlaybackState.Ready);
+    expect(listener).toHaveBeenCalledTimes(1);
+
+    store.updateIsPlaying(true);
+    expect(listener).toHaveBeenCalledTimes(2);
+    expect(store.getIsPlayingSnapshot()).toBe(true);
+
+    unsubscribe();
+    store.updatePlaybackState(PlaybackState.Ended);
+    expect(listener).toHaveBeenCalledTimes(2);
+  });
+
+  test("updateQueue ignores redundant empty->empty updates", () => {
+    const listener = jest.fn();
+    const unsubscribe = store.subscribe(listener);
+
+    store.updateQueue([], []);
+    expect(listener).toHaveBeenCalledTimes(0);
+
+    store.updateQueue([{ id: "1", uri: "a.mp3" }], [0]);
+    expect(listener).toHaveBeenCalledTimes(1);
+
+    store.updateQueue([], []);
+    expect(listener).toHaveBeenCalledTimes(2);
+
+    unsubscribe();
+  });
+
+  test("reset restores default state and preserves subscribers", () => {
+    const listener = jest.fn();
+    const unsubscribe = store.subscribe(listener);
+
+    store.updatePlaybackState(PlaybackState.Ready);
+    store.updateQueue([{ id: "1", uri: "" }], [0]);
+
+    store.reset();
+    expect(listener).toHaveBeenCalledTimes(3);
+    expect(store.getPlaybackStateSnapshot()).toBe(PlaybackState.Idle);
+    expect(store.getQueueSnapshot()).toEqual([]);
+
+    unsubscribe();
+  });
+
+  test("listener throwing error does not break other subscribers", () => {
+    const consoleErrorSpy = jest.spyOn(console, "error").mockImplementation(() => {});
+    const faulty = jest.fn(() => {
+      throw new Error("boom");
+    });
+    const good = jest.fn();
+
+    const u1 = store.subscribe(faulty);
+    const u2 = store.subscribe(good);
+
+    expect(() => store.updatePlaybackState(PlaybackState.Buffering)).not.toThrow();
+    expect(good).toHaveBeenCalledTimes(1);
+
+    u1();
+    u2();
+    consoleErrorSpy.mockRestore();
+  });
+
+  test("sanitizes progress, volume, speed, nowPlaying, and sleepTimer", () => {
+    store.updateProgress(NaN, -50, Infinity);
+    expect(store.getProgressSnapshot()).toEqual({ position: 0, buffered: 0, duration: 0 });
+
+    store.updateVolume(-2.5);
+    expect(store.getVolumeSnapshot()).toBe(0.0);
+    store.updateVolume(5.0);
+    expect(store.getVolumeSnapshot()).toBe(1.0);
+    store.updateVolume(NaN);
+    expect(store.getVolumeSnapshot()).toBe(1.0);
+
+    store.updatePlaybackSpeed(-1);
+    expect(store.getPlaybackSpeedSnapshot()).toBe(0.1);
+    store.updatePlaybackSpeed(10);
+    expect(store.getPlaybackSpeedSnapshot()).toBe(2.0);
+    store.updatePlaybackSpeed(NaN);
+    expect(store.getPlaybackSpeedSnapshot()).toBe(1.0);
+
+    store.updateNowPlaying(3.5);
+    expect(store.getNowPlayingSnapshot()).toBe(-1);
+
+    store.updateSleepTimer(-10);
+    expect(store.getSleepTimerEndSnapshot()).toBeNull();
+
+    store.updateQueue(null as unknown as Track[]);
+    expect(store.getQueueSnapshot()).toEqual([]);
+  });
+
+  test("supports RepeatMode.Autoplay", () => {
+    store.updateRepeatMode(RepeatMode.Autoplay);
+    expect(store.getRepeatModeSnapshot()).toBe(RepeatMode.Autoplay);
+  });
+});
