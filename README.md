@@ -7,6 +7,7 @@ A modern, playback-only audio player module for Expo (iOS, Android, and Web) bui
 - Background playback with lock screen / notification controls and audio focus / interruption handling
 - Full queue management (`add`, `insert`, `remove`, `replace`, `move`, `setQueue`, `clearQueue`) with canonical order + shuffle `playbackOrder`
 - Gapless **`RepeatMode.Autoplay`** with request-scoped recommendation loading and internal preloading
+- On-demand **`Event.TrackSourceRequested`** for lazy URIs, expiring signed URLs (`expiresAt`), and auth/gone error retries
 - Live stream support with **ICY timed metadata** extraction and optional automatic metadata merging
 - **Android Auto** & **CarPlay** browse tree support (`setBrowseTree`)
 - **AirPlay** picker component on iOS (`AirPlayButton`)
@@ -188,26 +189,27 @@ const subscription = TrackPlayer.addEventListener(event, listener);
 subscription.remove();
 ```
 
-| Event                    | Description                                                                         | Payload                       |
-| ------------------------ | ----------------------------------------------------------------------------------- | ----------------------------- |
-| `PlaybackStateChanged`   | Emitted whenever the playback state changes.                                        | `PlaybackStateChangedEvent`   |
-| `IsPlayingChanged`       | Emitted whenever audio output starts or stops playing.                              | `IsPlayingChangedEvent`       |
-| `TrackChanged`           | Emitted whenever the current track changes, regardless of the cause.                | `TrackChangedEvent`           |
-| `PlaybackEnded`          | Emitted when playback naturally reaches the end of the queue.                       | `PlaybackEndedEvent`          |
-| `PlaybackError`          | Emitted when playback fails due to an error.                                        | `PlaybackErrorEvent`          |
-| `QueueChanged`           | Emitted whenever the logical queue or playback order changes.                       | `QueueChangedEvent`           |
-| `MetadataChanged`        | Emitted after the current track's runtime metadata is updated.                      | `MetadataChangedEvent`        |
-| `IcyMetadataReceived`    | Emitted when ICY stream timed metadata is received from a stream.                   | `IcyMetadataEvent`            |
-| `AutoplayTrackRequested` | Emitted on the last track in playback order when `RepeatMode.Autoplay` is active.   | `AutoplayTrackRequestedEvent` |
-| `SleepTimerTriggered`    | Emitted after the sleep timer pauses playback.                                      | `void`                        |
-| `RemotePlay`             | Emitted when playback is started from a native media controller.                    | `void`                        |
-| `RemotePause`            | Emitted when playback is paused from a native media controller.                     | `void`                        |
-| `RemoteNext`             | Emitted when the next-track command is received from a native media controller.     | `void`                        |
-| `RemotePrevious`         | Emitted when the previous-track command is received from a native media controller. | `void`                        |
-| `RemoteSeek`             | Emitted when a native media controller requests seeking.                            | `RemoteSeekEvent`             |
-| `RemoteForward`          | Emitted when a native media controller requests a forward jump.                     | `RemoteForwardEvent`          |
-| `RemoteBackward`         | Emitted when a native media controller requests a backward jump.                    | `RemoteBackwardEvent`         |
-| `RemoteStop`             | Emitted when playback is stopped from a native media controller.                    | `void`                        |
+| Event                    | Description                                                                                        | Payload                       |
+| ------------------------ | -------------------------------------------------------------------------------------------------- | ----------------------------- |
+| `PlaybackStateChanged`   | Emitted whenever the playback state changes.                                                       | `PlaybackStateChangedEvent`   |
+| `IsPlayingChanged`       | Emitted whenever audio output starts or stops playing.                                             | `IsPlayingChangedEvent`       |
+| `TrackChanged`           | Emitted whenever the current track changes, regardless of the cause.                               | `TrackChangedEvent`           |
+| `PlaybackEnded`          | Emitted when playback naturally reaches the end of the queue.                                      | `PlaybackEndedEvent`          |
+| `PlaybackError`          | Emitted when playback fails due to an error.                                                       | `PlaybackErrorEvent`          |
+| `QueueChanged`           | Emitted whenever the logical queue or playback order changes.                                      | `QueueChangedEvent`           |
+| `MetadataChanged`        | Emitted after the current track's runtime metadata is updated.                                     | `MetadataChangedEvent`        |
+| `IcyMetadataReceived`    | Emitted when ICY stream timed metadata is received from a stream.                                  | `IcyMetadataEvent`            |
+| `AutoplayTrackRequested` | Emitted on the last track in playback order when `RepeatMode.Autoplay` is active.                  | `AutoplayTrackRequestedEvent` |
+| `TrackSourceRequested`   | Emitted only when a track URI is missing, expiring, or fails with HTTP 401/403/410 (or Web error). | `TrackSourceRequestedEvent`   |
+| `SleepTimerTriggered`    | Emitted after the sleep timer pauses playback.                                                     | `void`                        |
+| `RemotePlay`             | Emitted when playback is started from a native media controller.                                   | `void`                        |
+| `RemotePause`            | Emitted when playback is paused from a native media controller.                                    | `void`                        |
+| `RemoteNext`             | Emitted when the next-track command is received from a native media controller.                    | `void`                        |
+| `RemotePrevious`         | Emitted when the previous-track command is received from a native media controller.                | `void`                        |
+| `RemoteSeek`             | Emitted when a native media controller requests seeking.                                           | `RemoteSeekEvent`             |
+| `RemoteForward`          | Emitted when a native media controller requests a forward jump.                                    | `RemoteForwardEvent`          |
+| `RemoteBackward`         | Emitted when a native media controller requests a backward jump.                                   | `RemoteBackwardEvent`         |
+| `RemoteStop`             | Emitted when playback is stopped from a native media controller.                                   | `void`                        |
 
 ### How `RepeatMode.Autoplay` Works
 
@@ -215,6 +217,37 @@ subscription.remove();
 2. Call `event.setAutoplayTrack(track)` to internally preload the track **without** mutating the logical queue yet, or `event.setAutoplayTrack(null)` to end playback normally.
 3. The callback is **single-use and request-scoped** — changing repeat mode, toggling shuffle, mutating the queue, skipping, calling `previous()`, or calling `stop()` automatically cancels the preload and invalidates any stale request.
 4. When the last track finishes (gaplessly within the final 2s window on native) — or when the user calls `TrackPlayer.next()` — the recommended track is appended to the queue and played. If `setAutoplayTrack` hasn't responded yet when `next()` is called, the player buffers until it arrives (with a 10s safety timeout).
+
+### Lazy & Expiring Sources (`Event.TrackSourceRequested`)
+
+For normal tracks (non-empty `uri`, not expired, loads cleanly), this event **never fires** — there is zero JS bridge round-trip and no preload latency. It is also listener-gated: when no listener is subscribed, errors fail immediately with no wait.
+
+When at least one listener is attached, `Event.TrackSourceRequested` fires only in three cases:
+
+1. **`reason: "missing"`** — `track.uri` is blank/empty, allowing lazy stream resolution when a track is played.
+2. **`reason: "expired"`** — `track.expiresAt` is set and `Date.now() >= track.expiresAt - 10_000` (proactive refresh before load).
+3. **`reason: "error"`** — playback hits HTTP `401` / `403` / `410` on Android/iOS, or `MEDIA_ERR_NETWORK` (`code: 2`) / `MEDIA_ERR_SRC_NOT_SUPPORTED` (`code: 4`) on Web (max 1 reactive retry per load attempt, preserving position and play state).
+
+```ts
+const sub = TrackPlayer.addEventListener(Event.TrackSourceRequested, async (event) => {
+  const fresh = await refreshSignedUrl(event.track.id);
+  // Single-use and request-scoped; pass `null` to abort/fail normally.
+  event.resolve(
+    fresh
+      ? {
+          uri: fresh.url,
+          headers: fresh.headers,
+          mimeType: fresh.mimeType,
+          expiresAt: fresh.expiresAt,
+        }
+      : null,
+  );
+});
+```
+
+- Calling `event.resolve(...)` patches the logical queue item and syncs it to the JS store so `useActualQueue()` and `useNowPlaying()` stay up to date.
+- Passing a fresh `uri` with `expiresAt` omitted clears any stale `expiresAt` to prevent immediate re-triggers on the same load attempt.
+- Skipping, stopping, clearing, or replacing the queue cancels pending requests and ignores late `resolve()` calls; unacknowledged requests fail after a 10s safety timeout.
 
 ## React Hooks
 
@@ -254,6 +287,8 @@ interface Track {
   duration?: number;
   isLive?: boolean;
   mimeType?: string;
+  /** Optional Unix ms timestamp when `uri` expires. */
+  expiresAt?: number;
   extras?: Record<string, unknown>;
 }
 ```
@@ -382,6 +417,7 @@ export const Event = {
   IcyMetadataReceived: "icy-metadata-received",
   SleepTimerTriggered: "sleep-timer-triggered",
   AutoplayTrackRequested: "autoplay-track-requested",
+  TrackSourceRequested: "track-source-requested",
 
   RemotePlay: "remote-play",
   RemotePause: "remote-pause",
@@ -490,6 +526,19 @@ interface AutoplayTrackRequestedEvent {
   queue: Track[];
   /** Single-use, request-scoped callback to supply (or decline with null) the recommended track. */
   setAutoplayTrack: (track: Track | null) => void;
+}
+
+type TrackSourceRequestedReason = "missing" | "expired" | "error";
+
+type TrackSourcePatch = Partial<Pick<Track, "uri" | "headers" | "mimeType" | "expiresAt">>;
+
+interface TrackSourceRequestedEvent {
+  index: number;
+  track: Track;
+  reason: TrackSourceRequestedReason;
+  error?: PlaybackErrorEvent;
+  /** Single-use, request-scoped resolver to supply a fresh source patch (or null to abort/fail). */
+  resolve: (source: TrackSourcePatch | null) => void;
 }
 
 interface MetadataChangedEvent {

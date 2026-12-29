@@ -30,6 +30,7 @@ class AudioPlaylist: NSObject, LockScreenPlayable {
   var cancellables = Set<AnyCancellable>()
   var endTimeObserver: NSObjectProtocol?
   var failedEndObserver: NSObjectProtocol?
+  var itemStatusCancellable: AnyCancellable?
   var observedItemId: ObjectIdentifier?
   weak var observedMetadataItem: AVPlayerItem?
   var currentMetadataOutput: AVPlayerItemMetadataOutput?
@@ -42,6 +43,57 @@ class AudioPlaylist: NSObject, LockScreenPlayable {
     },
     onEmitBufferingForWait: { [weak self] in self?.emitPlaybackState("buffering") },
     onWaitEndedWithoutTrack: { [weak self] in self?.finishQueueEnded() }
+  )
+
+  lazy var trackSourceManager = TrackSourceManager(
+    onRequest: { [weak self] req in
+      var payload: [String: Any] = [
+        "requestId": req.requestId,
+        "index": req.index,
+        "reason": req.reason,
+      ]
+      if req.errorCode != nil || req.errorMessage != nil {
+        payload["error"] = [
+          "code": req.errorCode ?? "unknown",
+          "message": req.errorMessage ?? "Playback failed",
+          "trackIndex": req.index,
+        ]
+      }
+      self?.emitEvent("trackSourceRequested", payload)
+    },
+    onWaiting: { [weak self] in self?.emitPlaybackState("buffering") },
+    onResolved: { [weak self] req, patch in
+      guard let self, self.queueManager.actualQueue.indices.contains(req.index) else { return }
+      var updated = self.queueManager.actualQueue[req.index]
+      if let uri = patch.uri { updated.uri = uri }
+      if let headers = patch.headers { updated.headers = headers }
+      if let mimeType = patch.mimeType { updated.mimeType = mimeType }
+      if patch.uri != nil && patch.expiresAt == nil {
+        updated.expiresAt = nil
+      } else if let expiresAt = patch.expiresAt {
+        updated.expiresAt = expiresAt
+      }
+      self.queueManager.updateSource(at: req.index, with: updated)
+      self.emitQueueChanged(reason: "replace")
+      if req.index == self.queueManager.currentTrackIndex {
+        self.syncPlayer(startingAt: req.index, autoplay: false, skipProactiveRefresh: true)
+        if req.resumeTime > 0 {
+          Task { [weak self] in
+            await self?.seekTo(seconds: req.resumeTime)
+            if req.wasPlaying { self?.play(at: self?.currentRate) }
+          }
+        } else if req.wasPlaying {
+          self.play(at: self.currentRate)
+        }
+      }
+    },
+    onFailed: { [weak self] req in
+      let code = req.errorCode ?? "network"
+      let message = req.errorMessage ?? (req.reason == "missing"
+        ? "Track source URI is missing"
+        : "Track source URL expired and refresh failed")
+      self?.emitError(code: code, message: message, trackIndex: req.index)
+    }
   )
 
   var lockScreenPlayer: AVPlayer { player }
@@ -134,6 +186,10 @@ class AudioPlaylist: NSObject, LockScreenPlayable {
       syncPlayer(startingAt: idx, autoplay: true)
       return
     }
+    if let idx = queueManager.getCurrentTrackIndex(),
+       requestProactiveRefreshIfNeeded(index: idx, resumeTime: currentTime, wasPlaying: true) {
+      return
+    }
     player.defaultRate = targetRate
     player.playImmediately(atRate: targetRate)
     evaluateAutoplay()
@@ -220,6 +276,8 @@ class AudioPlaylist: NSObject, LockScreenPlayable {
   func skipTo(index: Int) {
     guard queueManager.actualQueue.indices.contains(index) else { return }
     autoplayManager.cancel(player: player)
+    trackSourceManager.cancel()
+    trackSourceManager.resetAttemptState()
     let shouldPlay = isPlaying
     queueManager.skipTo(actualIndex: index)
     syncPlayer(startingAt: index, autoplay: shouldPlay)
@@ -375,6 +433,8 @@ class AudioPlaylist: NSObject, LockScreenPlayable {
 
   func setQueue(_ sources: [AudioSource]) {
     autoplayManager.cancel(player: player)
+    trackSourceManager.cancel()
+    trackSourceManager.resetAttemptState()
     let reason = sources.isEmpty ? "clear" : (queueManager.isEmpty ? "add" : "replace")
     queueManager.setQueue(sources)
     autoplayManager.bumpQueueVersion()
@@ -395,6 +455,8 @@ class AudioPlaylist: NSObject, LockScreenPlayable {
   func clear() {
     clearSleepTimer()
     autoplayManager.cancel(player: player)
+    trackSourceManager.cancel()
+    trackSourceManager.resetAttemptState()
     player.pause()
     player.removeAllItems()
     playerItemsByIndex.removeAll()
@@ -408,6 +470,17 @@ class AudioPlaylist: NSObject, LockScreenPlayable {
 
   func setAutoplayTrack(requestId: String, source: AudioSource?) {
     autoplayManager.setAutoplayTrack(requestId: requestId, source: source, player: player)
+  }
+
+  func setTrackSourceListenerEnabled(_ enabled: Bool) {
+    trackSourceManager.hasListener = enabled
+    if !enabled {
+      trackSourceManager.cancel()
+    }
+  }
+
+  func resolveTrackSource(requestId: String, patch: TrackSourcePatch?) {
+    trackSourceManager.resolve(requestId: requestId, patch: patch)
   }
 
   func setSleepTimer(_ durationSeconds: Double) {
@@ -453,6 +526,7 @@ class AudioPlaylist: NSObject, LockScreenPlayable {
   func destroy() {
     clearSleepTimer()
     autoplayManager.cancel(player: player)
+    trackSourceManager.cancel()
     detachEndObservers()
     if let existing = currentMetadataOutput {
       observedMetadataItem?.remove(existing)

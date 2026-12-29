@@ -21,6 +21,7 @@ import {
   INTERNAL_SLEEP_TIMER_COMPLETE,
   INTERNAL_STATE_CHANGED,
   INTERNAL_TRACK_CHANGED,
+  INTERNAL_TRACK_SOURCE_REQUESTED,
   INTERNAL_VOLUME_CHANGED,
 } from "../types/events";
 import { PlaybackState, RemoteCommand, RepeatMode } from "../types/options";
@@ -671,18 +672,20 @@ describe("WebTrackPlayer & Web Helpers Comprehensive Tests", () => {
     // Media errors
     primary.error = null;
     primary.dispatch("error");
-    expect(callbacks.onError).toHaveBeenLastCalledWith("unknown", "Playback error");
+    expect(callbacks.onError).toHaveBeenLastCalledWith("unknown", "Playback error", undefined);
     primary.error = { code: 2, message: "net" } as MediaError;
     primary.dispatch("error");
     expect(callbacks.onError).toHaveBeenLastCalledWith(
       "network",
       "Audio playback error code 2: net",
+      2,
     );
     primary.error = { code: 3, message: "" } as MediaError;
     primary.dispatch("error");
     expect(callbacks.onError).toHaveBeenLastCalledWith(
       "decoding",
       "Audio playback error code 3: unknown",
+      3,
     );
 
     // Play rejections: AbortError ignored, Error & non-Error reported, undefined return safe
@@ -1072,5 +1075,200 @@ describe("WebTrackPlayer & Web Helpers Comprehensive Tests", () => {
     expect(() =>
       controller.updatePositionState({ duration: 100, position: 10, playbackRate: 0 }),
     ).not.toThrow();
+  });
+
+  test("WebTrackPlayer TrackSourceRequested handles listener gating, missing, expired, error retry, and stale cancel", () => {
+    installMockAudio();
+    const player = new WebTrackPlayer();
+    const activeAudio = () =>
+      MockAudio.instances.find((inst) => inst.listenerCount("playing") > 0) ??
+      MockAudio.instances[0];
+    const sourceRequests: { requestId: string; index: number; reason: string }[] = [];
+    const errors: { code: string; message: string }[] = [];
+    const queueEvents: { tracks: { id: string; uri: string; expiresAt?: number }[] }[] = [];
+
+    player.addListener(INTERNAL_TRACK_SOURCE_REQUESTED, (e) =>
+      sourceRequests.push(e as { requestId: string; index: number; reason: string }),
+    );
+    player.addListener(INTERNAL_PLAYBACK_ERROR, (e) =>
+      errors.push(e as { code: string; message: string }),
+    );
+    player.addListener(INTERNAL_QUEUE_CHANGED, (e) =>
+      queueEvents.push(e as { tracks: { id: string; uri: string; expiresAt?: number }[] }),
+    );
+
+    // Without listener enabled, missing URI never emits TrackSourceRequested and errors fail immediately
+    player.setQueue([{ id: "bad", uri: "https://example.com/bad.mp3" }]);
+    player.skipTo(0);
+    activeAudio().error = { code: 2, message: "403" } as MediaError;
+    activeAudio().dispatch("error");
+    expect(sourceRequests).toHaveLength(0);
+    expect(errors).toHaveLength(1);
+
+    // Enable listener: missing URI triggers proactive request; resolve updates queue & loads audio
+    errors.length = 0;
+    player.setTrackSourceListenerEnabled(true);
+    player.setQueue([{ id: "lazy", uri: "" }]);
+    player.play();
+    expect(sourceRequests).toHaveLength(1);
+    expect(sourceRequests[0]).toMatchObject({ index: 0, reason: "missing" });
+    player.resolveTrackSource(sourceRequests[0].requestId, {
+      uri: "https://example.com/lazy-fresh.mp3",
+      expiresAt: Date.now() - 1000,
+    });
+    expect(activeAudio().src).toBe("https://example.com/lazy-fresh.mp3");
+    expect(queueEvents[queueEvents.length - 1].tracks[0].uri).toBe(
+      "https://example.com/lazy-fresh.mp3",
+    );
+
+    // Skipping to an expired track triggers reason "expired"; resolving without expiresAt clears it
+    player.setQueue([
+      { id: "ok", uri: "https://example.com/ok.mp3" },
+      { id: "exp", uri: "https://example.com/exp.mp3", expiresAt: Date.now() + 2000 },
+    ]);
+    player.skipTo(1);
+    expect(sourceRequests).toHaveLength(2);
+    expect(sourceRequests[1]).toMatchObject({ index: 1, reason: "expired" });
+    player.resolveTrackSource(sourceRequests[1].requestId, {
+      uri: "https://example.com/exp-fresh.mp3",
+    });
+    expect(activeAudio().src).toBe("https://example.com/exp-fresh.mp3");
+    expect(queueEvents[queueEvents.length - 1].tracks[1].expiresAt).toBeUndefined();
+
+    // Reactive error retry preserves position & resumes, max 1 retry per load
+    activeAudio().dispatch("playing");
+    activeAudio().currentTime = 42;
+    activeAudio().error = { code: 2, message: "HTTP 403" } as MediaError;
+    activeAudio().dispatch("error");
+    expect(sourceRequests).toHaveLength(3);
+    expect(sourceRequests[2]).toMatchObject({ index: 1, reason: "error" });
+    expect(errors).toHaveLength(0);
+
+    player.resolveTrackSource(sourceRequests[2].requestId, {
+      uri: "https://example.com/exp-retry.mp3",
+    });
+    expect(activeAudio().src).toBe("https://example.com/exp-retry.mp3");
+    expect(activeAudio().currentTime).toBe(42);
+
+    // Second error on same load fails immediately (no infinite loop)
+    activeAudio().error = { code: 2, message: "HTTP 403 again" } as MediaError;
+    activeAudio().dispatch("error");
+    expect(sourceRequests).toHaveLength(3);
+    expect(errors).toHaveLength(1);
+
+    // stop() cancels pending request and ignores late resolve
+    player.setQueue([{ id: "cancel-me", uri: "" }]);
+    player.play();
+    expect(sourceRequests).toHaveLength(4);
+    player.stop();
+    player.resolveTrackSource(sourceRequests[3].requestId, {
+      uri: "https://example.com/late.mp3",
+    });
+    expect(errors).toHaveLength(1);
+  });
+
+  test("WebTrackPlayer TrackSourceRequested covers code 4 retry, non-retryable errors, paused preserve, resolve(null), queue cancel, and timeout", () => {
+    jest.useFakeTimers();
+    try {
+      installMockAudio();
+      const player = new WebTrackPlayer();
+      const activeAudio = () =>
+        MockAudio.instances.find((inst) => inst.listenerCount("playing") > 0) ??
+        MockAudio.instances[0];
+      const sourceRequests: { requestId: string; index: number; reason: string }[] = [];
+      const errors: { code: string; message: string }[] = [];
+      const states: { state: PlaybackState }[] = [];
+      const queueEvents: {
+        tracks: { id: string; uri: string; headers?: Record<string, string>; mimeType?: string }[];
+      }[] = [];
+
+      player.addListener(INTERNAL_TRACK_SOURCE_REQUESTED, (e) =>
+        sourceRequests.push(e as { requestId: string; index: number; reason: string }),
+      );
+      player.addListener(INTERNAL_PLAYBACK_ERROR, (e) =>
+        errors.push(e as { code: string; message: string }),
+      );
+      player.addListener(INTERNAL_STATE_CHANGED, (e) => states.push(e as { state: PlaybackState }));
+      player.addListener(INTERNAL_QUEUE_CHANGED, (e) =>
+        queueEvents.push(
+          e as {
+            tracks: {
+              id: string;
+              uri: string;
+              headers?: Record<string, string>;
+              mimeType?: string;
+            }[];
+          },
+        ),
+      );
+
+      player.setTrackSourceListenerEnabled(true);
+
+      // Non-retryable decode error (code 3) fails immediately without requesting source
+      player.setQueue([{ id: "decode", uri: "https://example.com/corrupt.mp3" }]);
+      player.skipTo(0);
+      activeAudio().error = { code: 3, message: "decode failed" } as MediaError;
+      activeAudio().dispatch("error");
+      expect(sourceRequests).toHaveLength(0);
+      expect(errors).toHaveLength(1);
+      expect(states[states.length - 1].state).toBe(PlaybackState.Error);
+
+      // MEDIA_ERR_SRC_NOT_SUPPORTED (code 4) triggers retry and preserves paused state + merges headers/mimeType
+      player.setQueue([{ id: "src4", uri: "https://example.com/old.mp3" }]);
+      player.skipTo(0);
+      const audioBeforeRetry = activeAudio();
+      const playSpy = jest.spyOn(audioBeforeRetry, "play");
+      audioBeforeRetry.error = { code: 4, message: "not supported" } as MediaError;
+      audioBeforeRetry.dispatch("error");
+      expect(sourceRequests).toHaveLength(1);
+      expect(sourceRequests[0]).toMatchObject({ index: 0, reason: "error" });
+      playSpy.mockClear();
+
+      player.resolveTrackSource(sourceRequests[0].requestId, {
+        uri: "https://example.com/new.mp3",
+        headers: { Authorization: "Bearer xyz" },
+        mimeType: "audio/mpeg",
+      });
+      expect(playSpy).not.toHaveBeenCalled();
+      expect(queueEvents[queueEvents.length - 1].tracks[0]).toMatchObject({
+        uri: "https://example.com/new.mp3",
+        headers: { Authorization: "Bearer xyz" },
+        mimeType: "audio/mpeg",
+      });
+
+      // resolve(null) on missing URI emits PlaybackError and Error state
+      player.setQueue([{ id: "null-res", uri: "" }]);
+      player.play();
+      expect(sourceRequests).toHaveLength(2);
+      player.resolveTrackSource(sourceRequests[1].requestId, null);
+      expect(errors).toHaveLength(2);
+      expect(states[states.length - 1].state).toBe(PlaybackState.Error);
+
+      // clearQueue() cancels pending request and ignores late resolve
+      player.setQueue([{ id: "clear-me", uri: "" }]);
+      player.play();
+      expect(sourceRequests).toHaveLength(3);
+      player.clearQueue();
+      player.resolveTrackSource(sourceRequests[2].requestId, {
+        uri: "https://example.com/late.mp3",
+      });
+      expect(errors).toHaveLength(2);
+
+      // Safety timeout emits PlaybackError and transitions to Error state
+      player.setQueue([{ id: "timeout-me", uri: "" }]);
+      player.play();
+      expect(sourceRequests).toHaveLength(4);
+      jest.advanceTimersByTime(10_000);
+      expect(errors).toHaveLength(3);
+      expect(states[states.length - 1].state).toBe(PlaybackState.Error);
+
+      // Disabling listener stops future requests
+      player.setTrackSourceListenerEnabled(false);
+      player.setQueue([{ id: "no-listener", uri: "" }]);
+      player.play();
+      expect(sourceRequests).toHaveLength(4);
+    } finally {
+      jest.useRealTimers();
+    }
   });
 });

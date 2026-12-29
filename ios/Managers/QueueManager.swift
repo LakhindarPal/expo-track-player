@@ -292,4 +292,9 @@ class QueueManager {
     guard actualQueue.indices.contains(actualIndex) else { return }
     currentTrackIndex = actualIndex
   }
+
+  func updateSource(at index: Int, with source: AudioSource) {
+    guard actualQueue.indices.contains(index) else { return }
+    actualQueue[index] = source
+  }
 }

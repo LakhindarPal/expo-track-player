@@ -12,6 +12,8 @@ import type {
   SetupOptions,
   Track,
   TrackChangedReason,
+  TrackSourcePatch,
+  TrackSourceRequestedReason,
 } from "./options";
 
 /**
@@ -28,6 +30,7 @@ export const Event = {
   IcyMetadataReceived: "icy-metadata-received",
   SleepTimerTriggered: "sleep-timer-triggered",
   AutoplayTrackRequested: "autoplay-track-requested",
+  TrackSourceRequested: "track-source-requested",
 
   RemotePlay: "remote-play",
   RemotePause: "remote-pause",
@@ -57,6 +60,7 @@ export const INTERNAL_METADATA_CHANGED = "metadataChanged";
 export const INTERNAL_SLEEP_TIMER_COMPLETE = "sleepTimerComplete";
 export const INTERNAL_ICY_METADATA_RECEIVED = "icyMetadataReceived";
 export const INTERNAL_AUTOPLAY_TRACK_REQUESTED = "autoplayTrackRequested";
+export const INTERNAL_TRACK_SOURCE_REQUESTED = "trackSourceRequested";
 
 export const INTERNAL_REMOTE_PLAY = "remotePlay";
 export const INTERNAL_REMOTE_PAUSE = "remotePause";
@@ -127,6 +131,13 @@ export interface InternalAutoplayTrackRequestedEvent {
   currentIndex: number;
 }
 
+export interface InternalTrackSourceRequestedEvent {
+  requestId: string;
+  index: number;
+  reason: TrackSourceRequestedReason;
+  error?: InternalPlaybackErrorEvent;
+}
+
 export interface NativeAudioModule extends NativeModule<
   Record<string, (...args: unknown[]) => void>
 > {
@@ -174,4 +185,10 @@ export interface NativeAudioModule extends NativeModule<
    * emitted with `AutoplayTrackRequested`. Not exposed on `TrackPlayer`.
    */
   setAutoplayTrack(requestId: string, track: Track | null): void;
+
+  /**
+   * Internal bridge methods for `Event.TrackSourceRequested`. Not exposed on `TrackPlayer`.
+   */
+  setTrackSourceListenerEnabled(enabled: boolean): void;
+  resolveTrackSource(requestId: string, source: TrackSourcePatch | null): void;
 }

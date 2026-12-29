@@ -1,5 +1,5 @@
 import { Track } from "../types";
-import { resolveSource, resolveSources } from "../utils/resolveSource";
+import { resolveSource, resolveSourcePatch, resolveSources } from "../utils/resolveSource";
 
 jest.mock("react-native", () => ({
   Platform: { OS: "ios" },
@@ -79,5 +79,37 @@ describe("resolveSource Unit Tests & Edge Cases", () => {
 
     expect(resolved).not.toBeNull();
     expect(resolved?.artwork).toBeUndefined();
+  });
+
+  test("resolveSourcePatch resolves numeric uri, preserves fields, and returns null on asset failure", () => {
+    expect(
+      resolveSourcePatch({
+        uri: "https://example.com/fresh.mp3",
+        headers: { Authorization: "Bearer token" },
+        mimeType: "audio/mpeg",
+        expiresAt: 123_456,
+      }),
+    ).toEqual({
+      uri: "https://example.com/fresh.mp3",
+      headers: { Authorization: "Bearer token" },
+      mimeType: "audio/mpeg",
+      expiresAt: 123_456,
+    });
+
+    expect(resolveSourcePatch({ headers: { "X-Key": "1" } })).toEqual({
+      headers: { "X-Key": "1" },
+    });
+
+    expect(resolveSourcePatch({ uri: 77, expiresAt: 999 })).toEqual({
+      uri: "local-77",
+      expiresAt: 999,
+    });
+
+    const { Asset } = require("expo-asset");
+    (Asset.fromModule as jest.Mock).mockImplementationOnce(() => ({
+      localUri: undefined,
+      uri: undefined,
+    }));
+    expect(resolveSourcePatch({ uri: 78 })).toBeNull();
   });
 });

@@ -17,11 +17,13 @@ import androidx.media3.session.MediaSession
 import expo.modules.kotlin.AppContext
 import expo.modules.trackplayer.managers.AutoplayManager
 import expo.modules.trackplayer.managers.IcyMetadataManager
+import expo.modules.trackplayer.managers.TrackSourceManager
 import expo.modules.trackplayer.models.AudioSource
 import expo.modules.trackplayer.models.LoopMode
 import expo.modules.trackplayer.models.Metadata
 import expo.modules.trackplayer.models.RemoteControlConfig
 import expo.modules.trackplayer.models.SetupOptions
+import expo.modules.trackplayer.models.TrackSourcePatch
 import expo.modules.trackplayer.service.AudioPlaybackServiceConnection
 import expo.modules.trackplayer.utils.MediaHeaders
 import expo.modules.trackplayer.utils.StreamMetadataExtractor
@@ -150,6 +152,103 @@ class AudioPlaylist(
                     ),
                 )
             },
+            isSourceRequestPending = { trackSourceManager.pending != null },
+            onPlayerErrorIntercept = { error, code, message ->
+                val idx = currentTrackIndex
+                if (trackSourceManager.pending?.index == idx) {
+                    true
+                } else if (
+                    TrackSourceManager.isAuthOrGoneHttpError(error) &&
+                        trackSourceManager.canRetryError(idx)
+                ) {
+                    trackSourceManager.request(
+                        index = idx,
+                        reason = "error",
+                        resumePositionMs = player.currentPosition.coerceAtLeast(0L),
+                        wasPlaying = player.playWhenReady,
+                        errorCode = code,
+                        errorMessage = message,
+                    )
+                    true
+                } else {
+                    false
+                }
+            },
+        )
+
+    private val trackSourceManager: TrackSourceManager =
+        TrackSourceManager(
+            onRequest = { req ->
+                val payload =
+                    buildMap<String, Any?> {
+                        put("requestId", req.requestId)
+                        put("index", req.index)
+                        put("reason", req.reason)
+                        if (req.errorCode != null || req.errorMessage != null) {
+                            put(
+                                "error",
+                                mapOf(
+                                    "code" to (req.errorCode ?: "unknown"),
+                                    "message" to (req.errorMessage ?: "Playback error"),
+                                    "trackIndex" to req.index,
+                                ),
+                            )
+                        }
+                    }
+                emitEvent("trackSourceRequested", payload)
+            },
+            onWaiting = {
+                reporter.lastReportedState = "buffering"
+                emitEvent("playbackStateChanged", mapOf("state" to "buffering"))
+            },
+            onResolved = { req, patch ->
+                val existing = logicalSources.getOrNull(req.index) ?: return@TrackSourceManager
+                val merged =
+                    AudioSource(
+                        id = existing.id,
+                        uri = patch.uri ?: existing.uri,
+                        headers = patch.headers ?: existing.headers,
+                        title = existing.title,
+                        artist = existing.artist,
+                        album = existing.album,
+                        artwork = existing.artwork,
+                        duration = existing.duration,
+                        isLive = existing.isLive,
+                        mimeType = patch.mimeType ?: existing.mimeType,
+                        expiresAt =
+                            if (patch.uri != null && patch.expiresAt == null) null
+                            else patch.expiresAt ?: existing.expiresAt,
+                        extras = existing.extras,
+                    )
+                val newItem = createMediaItemForSource?.invoke(merged) ?: return@TrackSourceManager
+                withQueueMutation(suppressTransition = true) {
+                    logicalSources[req.index] = merged
+                    player.replaceMediaItems(req.index, req.index + 1, listOf(newItem))
+                    emitQueueChanged("replace", currentIndexOverride = currentTrackIndex)
+                    if (req.index == currentTrackIndex) {
+                        if (req.resumePositionMs > 0L) {
+                            player.seekTo(req.index, req.resumePositionMs)
+                        } else {
+                            player.seekToDefaultPosition(req.index)
+                        }
+                        player.prepare()
+                        if (req.wasPlaying) {
+                            player.play()
+                        }
+                    }
+                }
+            },
+            onFailed = { req ->
+                val code = req.errorCode ?: "network"
+                val message =
+                    req.errorMessage
+                        ?: if (req.reason == "missing") {
+                            "Track source URI is missing"
+                        } else {
+                            "Track source URL expired and refresh failed"
+                        }
+                reporter.emitError(code, message, req.index)
+            },
         )
 
     private val autoplayManager: AutoplayManager =
@@ -204,18 +303,7 @@ class AudioPlaylist(
                             ?.service
                             ?.setPlayableMetadata(this@AudioPlaylist, merged)
                     }
-                    emitEvent(
-                        "metadataChanged",
-                        mapOf(
-                            "metadata" to
-                                mapOf(
-                                    "title" to merged.title,
-                                    "artist" to merged.artist,
-                                    "album" to merged.album,
-                                    "artwork" to merged.artwork,
-                                )
-                        ),
-                    )
+                    emitMetadataChanged(merged)
                 }
             }
         }
@@ -234,9 +322,19 @@ class AudioPlaylist(
 
     fun play() {
         if (logicalSources.isNotEmpty()) {
+            val idx = currentTrackIndex.takeIf { it >= 0 } ?: 0
+            if (
+                requestProactiveRefreshIfNeeded(
+                    index = idx,
+                    resumePositionMs = player.currentPosition.coerceAtLeast(0L),
+                    wasPlaying = true,
+                )
+            ) {
+                return
+            }
             when {
                 player.playbackState == Player.STATE_ENDED -> {
-                    player.seekToDefaultPosition(currentTrackIndex.takeIf { it >= 0 } ?: 0)
+                    player.seekToDefaultPosition(idx)
                     player.prepare()
                 }
                 player.playbackState == Player.STATE_IDLE -> {
@@ -287,8 +385,21 @@ class AudioPlaylist(
     fun skipTo(index: Int) {
         if (index !in logicalSources.indices) return
         autoplayManager.cancel(player)
+        trackSourceManager.cancel()
+        trackSourceManager.resetAttemptState()
         mutationContext = PlayerMutation.SKIP_TO
+        val wasPlaying = player.playWhenReady
+        val willRefresh =
+            trackSourceManager.needsProactiveRefresh(index, logicalSources.getOrNull(index)) != null
+        if (willRefresh) {
+            player.pause()
+        }
         player.seekToDefaultPosition(index)
+        if (
+            requestProactiveRefreshIfNeeded(index, resumePositionMs = 0L, wasPlaying = wasPlaying)
+        ) {
+            return
+        }
         if (player.playbackState == Player.STATE_IDLE) player.prepare()
     }
 
@@ -399,6 +510,10 @@ class AudioPlaylist(
         withQueueMutation(suppressTransition = true) {
             autoplayManager.cancel(player)
             logicalSources.subList(fromIndex, safeTo).clear()
+            if (logicalSources.isEmpty()) {
+                reporter.clearErrorState()
+                player.stop()
+            }
             player.removeMediaItems(fromIndex, safeTo)
             autoplayManager.bumpQueueVersion()
             emitQueueChanged("remove")
@@ -433,7 +548,11 @@ class AudioPlaylist(
 
     private fun syncActiveTrackAfterMutation(reason: String, forceEmit: Boolean = false) {
         if (logicalSources.isEmpty()) {
+            reporter.clearErrorState()
+            player.stop()
             resetActiveTrack()
+            reporter.emitIsPlayingIfChanged(false)
+            reporter.sendPlaybackStateUpdate()
             reporter.sendProgressUpdate()
             return
         }
@@ -478,6 +597,8 @@ class AudioPlaylist(
     fun setQueue(sources: List<AudioSource>) {
         withQueueMutation(suppressTransition = true) {
             autoplayManager.cancel(player)
+            trackSourceManager.cancel()
+            trackSourceManager.resetAttemptState()
             val items = sources.mapNotNull { createMediaItemForSource?.invoke(it) }
             val validSources = items.mapNotNull { it.localConfiguration?.tag as? AudioSource }
             val reason =
@@ -512,6 +633,8 @@ class AudioPlaylist(
     fun clear() {
         withQueueMutation(suppressTransition = true) {
             autoplayManager.cancel(player)
+            trackSourceManager.cancel()
+            trackSourceManager.resetAttemptState()
             clearSleepTimer()
             player.stop()
             logicalSources.clear()
@@ -526,6 +649,16 @@ class AudioPlaylist(
 
     fun setAutoplayTrack(requestId: String, source: AudioSource?) =
         autoplayManager.setAutoplayTrack(requestId, source, player)
+
+    fun setTrackSourceListenerEnabled(enabled: Boolean) {
+        trackSourceManager.hasListener = enabled
+        if (!enabled) {
+            trackSourceManager.cancel()
+        }
+    }
+
+    fun resolveTrackSource(requestId: String, patch: TrackSourcePatch?) =
+        trackSourceManager.resolve(requestId, patch)
 
     fun setSleepTimer(durationSeconds: Double) {
         clearSleepTimer()
@@ -553,6 +686,7 @@ class AudioPlaylist(
     fun destroy() {
         clearSleepTimer()
         autoplayManager.release()
+        trackSourceManager.cancel()
         serviceConnection.release()
         if (isActiveForLockScreen) {
             serviceConnection.playbackServiceBinder?.service?.unregisterPlayable()
@@ -604,11 +738,21 @@ class AudioPlaylist(
             previousMediaItemIndex = currentIndex
             previousMediaItemId = currentId
             if (currentIndex >= 0) {
+                trackSourceManager.resetAttemptState()
                 emitTrackChanged(currentIndex, reasonStr)
-                if (reasonStr != "completed" && reasonStr != "autoplay") {
-                    autoplayManager.bumpQueueVersion()
+                val wasPlaying = player.playWhenReady
+                if (
+                    !requestProactiveRefreshIfNeeded(
+                        index = currentIndex,
+                        resumePositionMs = 0L,
+                        wasPlaying = wasPlaying,
+                    )
+                ) {
+                    if (reasonStr != "completed" && reasonStr != "autoplay") {
+                        autoplayManager.bumpQueueVersion()
+                    }
+                    evaluateAutoplay()
                 }
-                evaluateAutoplay()
             }
         }
         mutationContext = PlayerMutation.NONE
@@ -640,6 +784,24 @@ class AudioPlaylist(
             isLastInPlaybackOrder = isLastInPlaybackOrder(),
             loopMode = currentLoopMode,
         )
+    }
+
+    private fun requestProactiveRefreshIfNeeded(
+        index: Int,
+        resumePositionMs: Long,
+        wasPlaying: Boolean,
+    ): Boolean {
+        val refreshReason =
+            trackSourceManager.needsProactiveRefresh(index, logicalSources.getOrNull(index))
+                ?: return false
+        player.pause()
+        trackSourceManager.request(
+            index = index,
+            reason = refreshReason,
+            resumePositionMs = resumePositionMs,
+            wasPlaying = wasPlaying,
+        )
+        return true
     }
 
     private fun resetActiveTrack() {
@@ -708,6 +870,7 @@ class AudioPlaylist(
                             "duration" to it.duration,
                             "isLive" to it.isLive,
                             "mimeType" to it.mimeType,
+                            "expiresAt" to it.expiresAt,
                             "extras" to it.extras,
                         )
                     },
@@ -726,15 +889,19 @@ class AudioPlaylist(
         if (isActiveForLockScreen) {
             serviceConnection.playbackServiceBinder?.service?.setPlayableMetadata(this, trackMeta)
         }
+        emitMetadataChanged(trackMeta)
+    }
+
+    private fun emitMetadataChanged(meta: Metadata) {
         emitEvent(
             "metadataChanged",
             mapOf(
                 "metadata" to
                     mapOf(
-                        "title" to trackMeta.title,
-                        "artist" to trackMeta.artist,
-                        "album" to trackMeta.album,
-                        "artwork" to trackMeta.artwork,
+                        "title" to meta.title,
+                        "artist" to meta.artist,
+                        "album" to meta.album,
+                        "artwork" to meta.artwork,
                     )
             ),
         )

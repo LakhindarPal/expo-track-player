@@ -2,7 +2,11 @@ import { TrackPlayer } from "../ExpoTrackPlayer";
 import ExpoTrackPlayerModule from "../ExpoTrackPlayerModule";
 import { store } from "../state/store";
 import { Event, PlaybackState, RepeatMode } from "../types";
-import { INTERNAL_AUTOPLAY_TRACK_REQUESTED, INTERNAL_STATE_CHANGED } from "../types/events";
+import {
+  INTERNAL_AUTOPLAY_TRACK_REQUESTED,
+  INTERNAL_STATE_CHANGED,
+  INTERNAL_TRACK_SOURCE_REQUESTED,
+} from "../types/events";
 
 jest.mock("../utils/resolveSource", () => {
   const original = jest.requireActual("../utils/resolveSource");
@@ -49,6 +53,8 @@ jest.mock("../ExpoTrackPlayerModule", () => ({
   clearSleepTimer: jest.fn(),
   setBrowseTree: jest.fn(),
   setAutoplayTrack: jest.fn(),
+  setTrackSourceListenerEnabled: jest.fn(),
+  resolveTrackSource: jest.fn(),
   addListener: jest.fn().mockReturnValue({ remove: jest.fn() }),
 }));
 
@@ -419,5 +425,125 @@ describe("TrackPlayer API Detailed Methods & Edge Cases Unit Tests", () => {
     subGood.remove();
     subAuto.remove();
     consoleErrorSpy.mockRestore();
+  });
+
+  test("TrackSourceRequested toggles native listener flag cleanly and resolve is single-use", async () => {
+    expect("resolveTrackSource" in TrackPlayer).toBe(false);
+    expect("setTrackSourceListenerEnabled" in TrackPlayer).toBe(false);
+
+    const handlers = new Map<string, (raw: unknown) => void>();
+    (ExpoTrackPlayerModule.addListener as jest.Mock).mockImplementation(
+      (event: string, cb: (raw: unknown) => void) => {
+        handlers.set(event, cb);
+        return { remove: jest.fn() };
+      },
+    );
+
+    const received: { index: number; reason: string; resolve: (p: unknown) => void }[] = [];
+    const sub1 = TrackPlayer.addEventListener(Event.TrackSourceRequested, (evt) =>
+      received.push(evt as never),
+    );
+    expect(ExpoTrackPlayerModule.setTrackSourceListenerEnabled).toHaveBeenLastCalledWith(true);
+
+    const sub2 = TrackPlayer.addEventListener(Event.TrackSourceRequested, () => {});
+    expect(ExpoTrackPlayerModule.setTrackSourceListenerEnabled).toHaveBeenCalledTimes(1);
+
+    // Re-syncs flag after setup resolves
+    await TrackPlayer.setup({});
+    expect(ExpoTrackPlayerModule.setTrackSourceListenerEnabled).toHaveBeenLastCalledWith(true);
+
+    store.updateQueue([{ id: "s1", uri: "" }], [0], 0);
+    handlers.get(INTERNAL_TRACK_SOURCE_REQUESTED)?.({
+      requestId: "req-1",
+      index: 0,
+      reason: "missing",
+    });
+    expect(received).toHaveLength(1);
+    received[0].resolve({ uri: "https://example.com/fresh.mp3", expiresAt: 123456 });
+    received[0].resolve({ uri: "https://example.com/ignored.mp3" });
+    expect(ExpoTrackPlayerModule.resolveTrackSource).toHaveBeenCalledTimes(1);
+    expect(ExpoTrackPlayerModule.resolveTrackSource).toHaveBeenCalledWith("req-1", {
+      uri: "https://example.com/fresh.mp3",
+      expiresAt: 123456,
+    });
+
+    // Missing track index resolves immediately with null
+    handlers.get(INTERNAL_TRACK_SOURCE_REQUESTED)?.({
+      requestId: "req-missing",
+      index: 99,
+      reason: "missing",
+    });
+    expect(ExpoTrackPlayerModule.resolveTrackSource).toHaveBeenLastCalledWith("req-missing", null);
+
+    // Double-removing sub1 must not prematurely disable listener while sub2 is active
+    sub1.remove();
+    sub1.remove();
+    expect(ExpoTrackPlayerModule.setTrackSourceListenerEnabled).toHaveBeenLastCalledWith(true);
+
+    sub2.remove();
+    expect(ExpoTrackPlayerModule.setTrackSourceListenerEnabled).toHaveBeenLastCalledWith(false);
+
+    // Extra remove after last listener is already gone does not toggle native again
+    const callCount = (ExpoTrackPlayerModule.setTrackSourceListenerEnabled as jest.Mock).mock.calls
+      .length;
+    sub2.remove();
+    expect(ExpoTrackPlayerModule.setTrackSourceListenerEnabled).toHaveBeenCalledTimes(callCount);
+  });
+
+  test("TrackSourceRequested forwards error payload, resolve(null), and headers/mimeType patches", async () => {
+    const handlers = new Map<string, (raw: unknown) => void>();
+    (ExpoTrackPlayerModule.addListener as jest.Mock).mockImplementation(
+      (event: string, cb: (raw: unknown) => void) => {
+        handlers.set(event, cb);
+        return { remove: jest.fn() };
+      },
+    );
+
+    const events: {
+      index: number;
+      reason: string;
+      error?: { code: string; message: string; trackIndex?: number; track?: { id: string } };
+      resolve: (p: unknown) => void;
+    }[] = [];
+    const sub = TrackPlayer.addEventListener(Event.TrackSourceRequested, (evt) =>
+      events.push(evt as never),
+    );
+    await TrackPlayer.setup({});
+
+    store.updateQueue([{ id: "s-err", uri: "https://example.com/403.mp3" }], [0], 0);
+    handlers.get(INTERNAL_TRACK_SOURCE_REQUESTED)?.({
+      requestId: "req-err",
+      index: 0,
+      reason: "error",
+      error: { code: "network", message: "HTTP 403" },
+    });
+
+    expect(events[0].error).toMatchObject({
+      code: "network",
+      message: "HTTP 403",
+      trackIndex: 0,
+      track: { id: "s-err" },
+    });
+    events[0].resolve({
+      uri: "https://example.com/signed.mp3",
+      headers: { Authorization: "Bearer abc" },
+      mimeType: "audio/mpeg",
+    });
+    expect(ExpoTrackPlayerModule.resolveTrackSource).toHaveBeenLastCalledWith("req-err", {
+      uri: "https://example.com/signed.mp3",
+      headers: { Authorization: "Bearer abc" },
+      mimeType: "audio/mpeg",
+    });
+
+    // resolve(null) forwards null cleanly
+    handlers.get(INTERNAL_TRACK_SOURCE_REQUESTED)?.({
+      requestId: "req-null",
+      index: 0,
+      reason: "expired",
+    });
+    events[1].resolve(null);
+    expect(ExpoTrackPlayerModule.resolveTrackSource).toHaveBeenLastCalledWith("req-null", null);
+
+    sub.remove();
   });
 });

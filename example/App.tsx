@@ -19,7 +19,7 @@ import {
   useVolume,
 } from "expo-track-player";
 import { useEffect, useState } from "react";
-import { Dimensions, Platform } from "react-native";
+import { Platform } from "react-native";
 import { SafeAreaProvider, SafeAreaView } from "react-native-safe-area-context";
 
 import { albums } from "./assets/data/albums";
@@ -75,6 +75,8 @@ export default function App() {
       .catch((e: unknown) => addLog(`Setup error: ${(e as Error)?.message || String(e)}`));
 
     let lastIcyAt = 0;
+    let active = true;
+    const pendingSourceTimers = new Set<ReturnType<typeof setTimeout>>();
     const subs = [
       TrackPlayer.addEventListener(Event.PlaybackStateChanged, (e) =>
         addLog(`State: ${e.previousState} -> ${e.currentState}`),
@@ -120,50 +122,100 @@ export default function App() {
         );
         event.setAutoplayTrack(candidate ? { ...candidate, id: `autoplay-${Date.now()}` } : null);
       }),
+      TrackPlayer.addEventListener(Event.TrackSourceRequested, (event) => {
+        const reasonInfo = event.error ? ` (${event.error.code}: ${event.error.message})` : "";
+        addLog(
+          `Source requested for "${event.track.title ?? event.track.id}" [index=${event.index}, reason=${event.reason}]${reasonInfo}`,
+        );
+        const targetUri =
+          typeof event.track.extras?.resolvedUri === "string"
+            ? event.track.extras.resolvedUri
+            : remoteTracks[0][0].uri;
+        const timer = setTimeout(() => {
+          pendingSourceTimers.delete(timer);
+          if (!active) {
+            return;
+          }
+          addLog(`Resolved source for "${event.track.id}"`);
+          event.resolve({ uri: targetUri, expiresAt: Date.now() + 60_000 });
+        }, 400);
+        pendingSourceTimers.add(timer);
+      }),
     ];
 
-    return () => subs.forEach((s) => s.remove());
+    return () => {
+      active = false;
+      pendingSourceTimers.forEach(clearTimeout);
+      pendingSourceTimers.clear();
+      subs.forEach((s) => s.remove());
+    };
   }, []);
 
   return (
     <SafeAreaProvider>
-      <SafeAreaView>
-        <Host style={{ backgroundColor: "#F9FAFB", height: Dimensions.get("window").height }}>
-          <Column style={{ height: Dimensions.get("window").height }}>
-            <ScrollView direction="vertical">
-              <Column spacing={16} style={{ paddingHorizontal: 16, paddingTop: 12 }}>
-                <Row alignment="center">
-                  <Text textStyle={{ fontSize: 24, fontWeight: "bold" }}>Expo Track Player</Text>
-                  <Spacer />
-                  {Platform.OS === "ios" && (
-                    <RNHostView matchContents>
-                      <AirPlayButton style={{ width: 36, height: 36 }} />
-                    </RNHostView>
-                  )}
-                </Row>
+      <SafeAreaView
+        edges={["top", "bottom", "left", "right"]}
+        style={{ flex: 1, backgroundColor: "#F8FAFC" }}
+      >
+        <Host seedColor="#4F46E5" style={{ flex: 1 }}>
+          <ScrollView direction="vertical" showsIndicators={false}>
+            <Column
+              spacing={16}
+              style={{ paddingHorizontal: 16, paddingTop: 12, paddingBottom: 28 }}
+            >
+              <Row alignment="center">
+                <Column spacing={2}>
+                  <Text textStyle={{ fontSize: 24, fontWeight: "bold", color: "#0F172A" }}>
+                    Expo Track Player
+                  </Text>
+                  <Text textStyle={{ fontSize: 12, color: "#64748B" }}>
+                    {`${state.toUpperCase()} · ${isPlaying ? "Playing" : "Paused"} · ${actualQueue.length} in queue`}
+                  </Text>
+                </Column>
+                <Spacer />
+                {Platform.OS === "ios" && (
+                  <RNHostView matchContents>
+                    <AirPlayButton style={{ width: 36, height: 36 }} />
+                  </RNHostView>
+                )}
+              </Row>
 
+              <Column spacing={10}>
+                <Text textStyle={{ fontSize: 13, fontWeight: "600", color: "#475569" }}>
+                  Library
+                </Text>
                 <ScrollView direction="horizontal" showsIndicators={false}>
-                  <Row spacing={16}>
+                  <Row spacing={12}>
                     {albums.map((album, i) => (
                       <Column
-                        key={i}
+                        key={album.title}
                         spacing={8}
                         style={{
                           backgroundColor: "#FFFFFF",
-                          padding: 12,
-                          borderRadius: 12,
-                          borderColor: "#E5E7EB",
+                          padding: 10,
+                          borderRadius: 16,
+                          borderColor: "#E2E8F0",
                           borderWidth: 1,
-                          width: 165,
+                          width: 156,
                         }}
                       >
                         <ArtworkThumb
-                          url={(album as Record<string, unknown>).artwork as string | number}
-                          size={141}
+                          url={"artwork" in album ? album.artwork : FALLBACK_ARTWORK}
+                          size={136}
+                          radius={12}
                         />
-                        <Text textStyle={{ fontWeight: "bold", fontSize: 14 }}>{album.title}</Text>
-                        <Text textStyle={{ color: "#6B7280", fontSize: 12 }}>{album.artist}</Text>
-                        <Row spacing={8}>
+                        <Column spacing={2}>
+                          <Text
+                            numberOfLines={1}
+                            textStyle={{ fontWeight: "600", fontSize: 14, color: "#0F172A" }}
+                          >
+                            {album.title}
+                          </Text>
+                          <Text numberOfLines={1} textStyle={{ color: "#64748B", fontSize: 12 }}>
+                            {album.artist}
+                          </Text>
+                        </Column>
+                        <Row spacing={8} alignment="center">
                           <Button
                             onPress={() => {
                               TrackPlayer.setQueue(ALBUM_TRACKS[i] ?? []);
@@ -173,6 +225,7 @@ export default function App() {
                           >
                             <AppIcon icon={ICONS.play} size={16} color="#FFFFFF" />
                           </Button>
+                          <Spacer />
                           <Button
                             variant="outlined"
                             onPress={() => {
@@ -180,42 +233,43 @@ export default function App() {
                               addLog(`Appended Album ${i + 1} tracks`);
                             }}
                           >
-                            <AppIcon icon={ICONS.add} size={16} />
+                            <AppIcon icon={ICONS.add} size={16} color="#4F46E5" />
                           </Button>
                         </Row>
                       </Column>
                     ))}
                   </Row>
                 </ScrollView>
-
-                <PlayerControls
-                  state={state}
-                  isPlaying={isPlaying}
-                  currentTrack={nowPlaying.track}
-                  fallbackArtwork={FALLBACK_ARTWORK}
-                  icyMetadata={icyMetadata}
-                  position={position}
-                  duration={duration}
-                  volume={volume}
-                  speed={speed}
-                  repeatMode={repeatMode}
-                  isShuffle={isShuffle}
-                  onLog={addLog}
-                  onOpenQueue={(type) => {
-                    setQueueType(type);
-                    setIsQueueOpen(true);
-                  }}
-                >
-                  <TestActionsPanel
-                    queueLength={actualQueue.length}
-                    sleepTimer={sleepTimer}
-                    remoteTracks={remoteTracks[0]}
-                    onLog={addLog}
-                  />
-                </PlayerControls>
               </Column>
-            </ScrollView>
-          </Column>
+
+              <PlayerControls
+                state={state}
+                isPlaying={isPlaying}
+                currentTrack={nowPlaying.track}
+                fallbackArtwork={FALLBACK_ARTWORK}
+                icyMetadata={icyMetadata}
+                position={position}
+                duration={duration}
+                volume={volume}
+                speed={speed}
+                repeatMode={repeatMode}
+                isShuffle={isShuffle}
+                queueCount={actualQueue.length}
+                onLog={addLog}
+                onOpenQueue={(type) => {
+                  setQueueType(type);
+                  setIsQueueOpen(true);
+                }}
+              />
+
+              <TestActionsPanel
+                queueLength={actualQueue.length}
+                sleepTimer={sleepTimer}
+                remoteTracks={remoteTracks[0]}
+                onLog={addLog}
+              />
+            </Column>
+          </ScrollView>
 
           <QueueSheet
             isOpen={isQueueOpen}

@@ -1,6 +1,6 @@
 # expo-track-player API Reference
 
-Complete TypeScript reference for `expo-track-player` (`0.1.0`).
+Complete TypeScript reference for `expo-track-player`.
 
 ## Exports
 
@@ -87,6 +87,7 @@ export const Event = {
   IcyMetadataReceived: "icy-metadata-received",
   SleepTimerTriggered: "sleep-timer-triggered",
   AutoplayTrackRequested: "autoplay-track-requested",
+  TrackSourceRequested: "track-source-requested",
 
   RemotePlay: "remote-play",
   RemotePause: "remote-pause",
@@ -101,26 +102,27 @@ export const Event = {
 export type Event = (typeof Event)[keyof typeof Event];
 ```
 
-| Event                    | Payload                       | When Emitted                                                                                                              |
-| ------------------------ | ----------------------------- | ------------------------------------------------------------------------------------------------------------------------- |
-| `PlaybackStateChanged`   | `PlaybackStateChangedEvent`   | Whenever `PlaybackState` changes.                                                                                         |
-| `IsPlayingChanged`       | `IsPlayingChangedEvent`       | Whenever audio output starts or stops playing.                                                                            |
-| `TrackChanged`           | `TrackChangedEvent`           | Whenever the current track changes, regardless of cause.                                                                  |
-| `PlaybackEnded`          | `PlaybackEndedEvent`          | When playback naturally reaches the end of the queue.                                                                     |
-| `PlaybackError`          | `PlaybackErrorEvent`          | When playback fails due to an error (also emitted when state transitions to `PlaybackState.Error` with an error message). |
-| `QueueChanged`           | `QueueChangedEvent`           | Whenever the logical queue or `playbackOrder` changes.                                                                    |
-| `MetadataChanged`        | `MetadataChangedEvent`        | After the current track's runtime metadata is updated.                                                                    |
-| `IcyMetadataReceived`    | `IcyMetadataEvent`            | When ICY timed metadata is received from a live stream.                                                                   |
-| `AutoplayTrackRequested` | `AutoplayTrackRequestedEvent` | On entering the last track in playback order while `RepeatMode.Autoplay` is active.                                       |
-| `SleepTimerTriggered`    | `void`                        | After the sleep timer pauses playback.                                                                                    |
-| `RemotePlay`             | `void`                        | Play requested from a native media controller.                                                                            |
-| `RemotePause`            | `void`                        | Pause requested from a native media controller.                                                                           |
-| `RemoteNext`             | `void`                        | Next-track command from a native media controller.                                                                        |
-| `RemotePrevious`         | `void`                        | Previous-track command from a native media controller.                                                                    |
-| `RemoteSeek`             | `RemoteSeekEvent`             | Seek requested from a native media controller.                                                                            |
-| `RemoteForward`          | `RemoteForwardEvent`          | Forward jump requested from a native media controller.                                                                    |
-| `RemoteBackward`         | `RemoteBackwardEvent`         | Backward jump requested from a native media controller.                                                                   |
-| `RemoteStop`             | `void`                        | Stop requested from a native media controller.                                                                            |
+| Event                    | Payload                       | When Emitted                                                                                                                                                                                                                                                             |
+| ------------------------ | ----------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `PlaybackStateChanged`   | `PlaybackStateChangedEvent`   | Whenever `PlaybackState` changes.                                                                                                                                                                                                                                        |
+| `IsPlayingChanged`       | `IsPlayingChangedEvent`       | Whenever audio output starts or stops playing.                                                                                                                                                                                                                           |
+| `TrackChanged`           | `TrackChangedEvent`           | Whenever the current track changes, regardless of cause.                                                                                                                                                                                                                 |
+| `PlaybackEnded`          | `PlaybackEndedEvent`          | When playback naturally reaches the end of the queue.                                                                                                                                                                                                                    |
+| `PlaybackError`          | `PlaybackErrorEvent`          | When playback fails due to an error (also emitted when state transitions to `PlaybackState.Error` with an error message).                                                                                                                                                |
+| `QueueChanged`           | `QueueChangedEvent`           | Whenever the logical queue or `playbackOrder` changes.                                                                                                                                                                                                                   |
+| `MetadataChanged`        | `MetadataChangedEvent`        | After the current track's runtime metadata is updated.                                                                                                                                                                                                                   |
+| `IcyMetadataReceived`    | `IcyMetadataEvent`            | When ICY timed metadata is received from a live stream.                                                                                                                                                                                                                  |
+| `AutoplayTrackRequested` | `AutoplayTrackRequestedEvent` | On entering the last track in playback order while `RepeatMode.Autoplay` is active.                                                                                                                                                                                      |
+| `TrackSourceRequested`   | `TrackSourceRequestedEvent`   | Listener-gated; fires only when `track.uri` is blank (`"missing"`), `Date.now() >= expiresAt - 10_000` (`"expired"`), or on HTTP `401`/`403`/`410` (Android/iOS) / `MEDIA_ERR_NETWORK` or `MEDIA_ERR_SRC_NOT_SUPPORTED` (Web) (`"error"`, max 1 retry per load attempt). |
+| `SleepTimerTriggered`    | `void`                        | After the sleep timer pauses playback.                                                                                                                                                                                                                                   |
+| `RemotePlay`             | `void`                        | Play requested from a native media controller.                                                                                                                                                                                                                           |
+| `RemotePause`            | `void`                        | Pause requested from a native media controller.                                                                                                                                                                                                                          |
+| `RemoteNext`             | `void`                        | Next-track command from a native media controller.                                                                                                                                                                                                                       |
+| `RemotePrevious`         | `void`                        | Previous-track command from a native media controller.                                                                                                                                                                                                                   |
+| `RemoteSeek`             | `RemoteSeekEvent`             | Seek requested from a native media controller.                                                                                                                                                                                                                           |
+| `RemoteForward`          | `RemoteForwardEvent`          | Forward jump requested from a native media controller.                                                                                                                                                                                                                   |
+| `RemoteBackward`         | `RemoteBackwardEvent`         | Backward jump requested from a native media controller.                                                                                                                                                                                                                  |
+| `RemoteStop`             | `void`                        | Stop requested from a native media controller.                                                                                                                                                                                                                           |
 
 ### Event Payload Interfaces
 
@@ -165,6 +167,24 @@ interface AutoplayTrackRequestedEvent {
   queue: Track[];
   /** Single-use, request-scoped callback to supply (or decline with null) the recommended track. */
   setAutoplayTrack: (track: Track | null) => void;
+}
+
+type TrackSourceRequestedReason = "missing" | "expired" | "error";
+
+type TrackSourcePatch = Partial<Pick<Track, "uri" | "headers" | "mimeType" | "expiresAt">>;
+
+interface TrackSourceRequestedEvent {
+  index: number;
+  track: Track;
+  reason: TrackSourceRequestedReason;
+  error?: PlaybackErrorEvent;
+  /**
+   * Single-use, request-scoped resolver to supply a fresh source patch (or null to abort/fail).
+   * Local `require(...)` numbers for `uri` are automatically resolved.
+   * Passing a new `uri` with `expiresAt` omitted clears any stale `expiresAt`.
+   * Pending requests time out after 10s and are cancelled on skip/stop/clearQueue/setQueue.
+   */
+  resolve: (source: TrackSourcePatch | null) => void;
 }
 
 interface MetadataChangedEvent {
@@ -231,6 +251,8 @@ interface Track {
   duration?: number;
   isLive?: boolean;
   mimeType?: string;
+  /** Optional Unix ms timestamp when `uri` expires. */
+  expiresAt?: number;
   extras?: Record<string, unknown>;
 }
 

@@ -15,9 +15,9 @@ interface PlayerControlsProps {
   speed: number;
   repeatMode: RepeatMode;
   isShuffle: boolean;
+  queueCount: number;
   onLog: (msg: string) => void;
   onOpenQueue: (type: "actual" | "playback") => void;
-  children?: React.ReactNode;
 }
 
 export function PlayerControls({
@@ -32,18 +32,19 @@ export function PlayerControls({
   speed,
   repeatMode,
   isShuffle,
+  queueCount,
   onLog,
   onOpenQueue,
-  children,
 }: PlayerControlsProps) {
   const remainingTime = duration > position ? duration - position : 0;
   const displayTitle = icyMetadata?.title || currentTrack?.title || "No Track Selected";
-  const displayArtist = icyMetadata?.artist || currentTrack?.artist || "Unknown Artist";
+  const displayArtist = icyMetadata?.artist || currentTrack?.artist || "Select an album to play";
   const displayAlbum = icyMetadata?.album || currentTrack?.album;
   const displayArtwork = icyMetadata?.artwork || currentTrack?.artwork || fallbackArtwork;
   const hasIcyMetadata = Boolean(
     icyMetadata?.title || icyMetadata?.artist || icyMetadata?.album || icyMetadata?.artwork,
   );
+  const isLive = Boolean(currentTrack?.isLive || hasIcyMetadata);
 
   const cycleRepeatMode = () => {
     const nextMode =
@@ -60,56 +61,69 @@ export function PlayerControls({
 
   return (
     <Column
-      spacing={14}
+      spacing={16}
       style={{
-        padding: 16,
+        padding: 18,
         backgroundColor: "#FFFFFF",
-        borderRadius: 16,
-        borderColor: "#E5E7EB",
+        borderRadius: 20,
+        borderColor: "#E2E8F0",
         borderWidth: 1,
-        paddingBottom: 24,
       }}
     >
-      <Column alignment="center">
-        <ArtworkThumb url={displayArtwork} size={180} radius={12} />
-      </Column>
+      <Column alignment="center" spacing={12}>
+        <ArtworkThumb url={displayArtwork} size={220} radius={16} />
 
-      <Column alignment="center" spacing={4}>
-        <Text textStyle={{ fontSize: 18, fontWeight: "bold", textAlign: "center" }}>
-          {displayTitle}
-        </Text>
-        <Text textStyle={{ color: "#6B7280", fontSize: 14 }}>
-          {displayAlbum ? `${displayArtist} • ${displayAlbum}` : displayArtist}
-        </Text>
-        {hasIcyMetadata && (
-          <Text textStyle={{ color: "#4F46E5", fontSize: 12, fontWeight: "bold" }}>
-            Live Stream Metadata
+        <Column alignment="center" spacing={4}>
+          <Text
+            numberOfLines={2}
+            textStyle={{ fontSize: 19, fontWeight: "bold", color: "#0F172A", textAlign: "center" }}
+          >
+            {displayTitle}
           </Text>
-        )}
-        <Text textStyle={{ color: "#9CA3AF", fontSize: 12 }}>
-          {`State: ${state} | Playing: ${isPlaying ? "yes" : "no"} | Repeat: ${repeatMode}`}
-        </Text>
+          <Text
+            numberOfLines={1}
+            textStyle={{ color: "#64748B", fontSize: 14, textAlign: "center" }}
+          >
+            {displayAlbum ? `${displayArtist} · ${displayAlbum}` : displayArtist}
+          </Text>
+          <Text
+            textStyle={{
+              color: isLive ? "#4F46E5" : "#94A3B8",
+              fontSize: 12,
+              fontWeight: isLive ? "600" : "normal",
+            }}
+          >
+            {isLive
+              ? hasIcyMetadata
+                ? "LIVE · ICY Metadata"
+                : "LIVE STREAM"
+              : `${state} · repeat: ${repeatMode}`}
+          </Text>
+        </Column>
       </Column>
 
       <Column spacing={4}>
         <Slider
-          value={duration > 0 ? position / duration : 0}
+          value={duration > 0 ? Math.min(position, duration) : 0}
+          min={0}
+          max={duration > 0 ? duration : 1}
+          disabled={duration <= 0}
           onValueChange={(val) => {
             if (duration > 0) {
-              TrackPlayer.seekTo(val * duration);
+              TrackPlayer.seekTo(val);
             }
           }}
         />
         <Row alignment="center">
-          <Text textStyle={{ fontSize: 11, color: "#6B7280" }}>{formatTime(position)}</Text>
+          <Text textStyle={{ fontSize: 11, color: "#64748B" }}>{formatTime(position)}</Text>
           <Spacer />
-          <Text
-            textStyle={{ fontSize: 11, color: "#6B7280" }}
-          >{`-${formatTime(remainingTime)}`}</Text>
+          <Text textStyle={{ fontSize: 11, color: "#64748B" }}>
+            {duration > 0 ? `-${formatTime(remainingTime)}` : "--:--"}
+          </Text>
         </Row>
       </Column>
 
-      <Row spacing={8} alignment="center">
+      <Row spacing={4} alignment="center">
         <Spacer />
         <Button variant="text" onPress={cycleRepeatMode}>
           <AppIcon
@@ -121,24 +135,24 @@ export function PlayerControls({
                   : ICONS.repeat
             }
             size={22}
-            color={repeatMode !== RepeatMode.None ? "#4F46E5" : "#6B7280"}
+            color={repeatMode !== RepeatMode.None ? "#4F46E5" : "#64748B"}
           />
         </Button>
 
         <Button variant="text" onPress={() => TrackPlayer.previous()}>
-          <AppIcon icon={ICONS.prev} size={28} color="#1F2937" />
+          <AppIcon icon={ICONS.prev} size={28} color="#0F172A" />
         </Button>
 
         <Button onPress={() => (isPlaying ? TrackPlayer.pause() : TrackPlayer.play())}>
-          <AppIcon icon={isPlaying ? ICONS.pause : ICONS.play} size={26} color="#FFFFFF" />
+          <AppIcon icon={isPlaying ? ICONS.pause : ICONS.play} size={28} color="#FFFFFF" />
         </Button>
 
         <Button variant="text" onPress={() => TrackPlayer.stop()}>
-          <AppIcon icon={ICONS.stop} size={28} color="#1F2937" />
+          <AppIcon icon={ICONS.stop} size={24} color="#475569" />
         </Button>
 
         <Button variant="text" onPress={() => TrackPlayer.next()}>
-          <AppIcon icon={ICONS.next} size={28} color="#1F2937" />
+          <AppIcon icon={ICONS.next} size={28} color="#0F172A" />
         </Button>
 
         <Button
@@ -149,38 +163,59 @@ export function PlayerControls({
             onLog(`Shuffle: ${nextShuffle}`);
           }}
         >
-          <AppIcon icon={ICONS.shuffle} size={22} color={isShuffle ? "#4F46E5" : "#6B7280"} />
+          <AppIcon icon={ICONS.shuffle} size={22} color={isShuffle ? "#4F46E5" : "#64748B"} />
         </Button>
         <Spacer />
       </Row>
 
-      <Column spacing={4}>
-        <Row alignment="center">
-          <Text textStyle={{ fontSize: 12, color: "#6B7280" }}>Volume</Text>
-          <Spacer />
-          <Text
-            textStyle={{ fontSize: 12, fontWeight: "bold" }}
-          >{`${Math.round(volume * 100)}%`}</Text>
-        </Row>
-        <Slider value={volume} onValueChange={(val) => TrackPlayer.setVolume(val)} />
+      <Column spacing={10}>
+        <Column spacing={2}>
+          <Row alignment="center">
+            <Text textStyle={{ fontSize: 12, color: "#64748B" }}>Volume</Text>
+            <Spacer />
+            <Text textStyle={{ fontSize: 12, fontWeight: "600", color: "#0F172A" }}>
+              {`${Math.round(volume * 100)}%`}
+            </Text>
+          </Row>
+          <Slider
+            value={volume}
+            min={0}
+            max={1}
+            onValueChange={(val) => TrackPlayer.setVolume(val)}
+          />
+        </Column>
+
+        <Column spacing={2}>
+          <Row alignment="center">
+            <Text textStyle={{ fontSize: 12, color: "#64748B" }}>Playback Speed</Text>
+            <Spacer />
+            <Text textStyle={{ fontSize: 12, fontWeight: "600", color: "#0F172A" }}>
+              {`${speed.toFixed(2)}x`}
+            </Text>
+          </Row>
+          <Slider
+            value={speed}
+            min={0.25}
+            max={2}
+            step={0.05}
+            onValueChange={(val) => TrackPlayer.setPlaybackSpeed(val)}
+          />
+        </Column>
       </Column>
 
-      <Column spacing={4}>
-        <Row alignment="center">
-          <Text textStyle={{ fontSize: 12, color: "#6B7280" }}>Playback Speed</Text>
-          <Spacer />
-          <Text textStyle={{ fontSize: 12, fontWeight: "bold" }}>{`${speed.toFixed(2)}x`}</Text>
-        </Row>
-        <Slider value={speed / 2} onValueChange={(val) => TrackPlayer.setPlaybackSpeed(val * 2)} />
-      </Column>
-
-      <Row spacing={8} alignment="center">
-        <Button variant="outlined" label="Actual Queue" onPress={() => onOpenQueue("actual")} />
+      <Row spacing={10} alignment="center">
+        <Button
+          variant="outlined"
+          label={`Queue (${queueCount})`}
+          onPress={() => onOpenQueue("actual")}
+        />
         <Spacer />
-        <Button variant="outlined" label="Playback Queue" onPress={() => onOpenQueue("playback")} />
+        <Button
+          variant="outlined"
+          label={`Order (${queueCount})`}
+          onPress={() => onOpenQueue("playback")}
+        />
       </Row>
-
-      {children}
     </Column>
   );
 }

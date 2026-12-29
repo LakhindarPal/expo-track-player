@@ -12,6 +12,7 @@ import type {
   InternalShuffleModeChangeEvent,
   InternalStateChangeEvent,
   InternalTrackChangeEvent,
+  InternalTrackSourceRequestedEvent,
   InternalVolumeChangeEvent,
 } from "./types/events";
 import type {
@@ -33,6 +34,8 @@ import type {
   Track,
   TrackChangedEvent,
   TrackChangedReason,
+  TrackSourcePatch,
+  TrackSourceRequestedEvent,
 } from "./types/options";
 
 import ExpoTrackPlayerModule from "./ExpoTrackPlayerModule";
@@ -61,10 +64,11 @@ import {
   INTERNAL_SLEEP_TIMER_COMPLETE,
   INTERNAL_STATE_CHANGED,
   INTERNAL_TRACK_CHANGED,
+  INTERNAL_TRACK_SOURCE_REQUESTED,
   INTERNAL_VOLUME_CHANGED,
 } from "./types/events";
 import { PlaybackState, RepeatMode } from "./types/options";
-import { resolveSource, resolveSources } from "./utils/resolveSource";
+import { resolveSource, resolveSourcePatch, resolveSources } from "./utils/resolveSource";
 
 export interface EventPayloadMap {
   [Event.PlaybackStateChanged]: PlaybackStateChangedEvent;
@@ -77,6 +81,7 @@ export interface EventPayloadMap {
   [Event.IcyMetadataReceived]: IcyMetadataEvent;
   [Event.SleepTimerTriggered]: void;
   [Event.AutoplayTrackRequested]: AutoplayTrackRequestedEvent;
+  [Event.TrackSourceRequested]: TrackSourceRequestedEvent;
   [Event.RemotePlay]: void;
   [Event.RemotePause]: void;
   [Event.RemoteNext]: void;
@@ -98,6 +103,7 @@ const eventListeners: { [K in Event]: Set<(data: EventPayloadMap[K]) => void> } 
   [Event.IcyMetadataReceived]: new Set(),
   [Event.SleepTimerTriggered]: new Set(),
   [Event.AutoplayTrackRequested]: new Set(),
+  [Event.TrackSourceRequested]: new Set(),
   [Event.RemotePlay]: new Set(),
   [Event.RemotePause]: new Set(),
   [Event.RemoteNext]: new Set(),
@@ -281,6 +287,39 @@ function registerInternalListeners(): EventSubscription {
       },
     });
   });
+  on(INTERNAL_TRACK_SOURCE_REQUESTED, (raw) => {
+    const event = raw as InternalTrackSourceRequestedEvent;
+    const queue = store.getQueueSnapshot();
+    const track = event.index >= 0 ? queue[event.index] : undefined;
+    if (!track) {
+      ExpoTrackPlayerModule.resolveTrackSource?.(event.requestId, null);
+      return;
+    }
+    let settled = false;
+    emit(Event.TrackSourceRequested, {
+      index: event.index,
+      track,
+      reason: event.reason,
+      error: event.error
+        ? {
+            code: event.error.code ?? "unknown",
+            message: event.error.message ?? "",
+            trackIndex: event.index >= 0 ? event.index : undefined,
+            track,
+          }
+        : undefined,
+      resolve: (source: TrackSourcePatch | null) => {
+        if (settled) {
+          return;
+        }
+        settled = true;
+        ExpoTrackPlayerModule.resolveTrackSource?.(
+          event.requestId,
+          source ? resolveSourcePatch(source) : null,
+        );
+      },
+    });
+  });
 
   for (const [internalName, publicEvent] of SIMPLE_REMOTE_EVENTS) {
     on(internalName, () => emit(publicEvent, undefined as never));
@@ -317,6 +356,9 @@ export const TrackPlayer = {
       try {
         await ExpoTrackPlayerModule.setup(options);
         isSetup = true;
+        if (eventListeners[Event.TrackSourceRequested].size > 0) {
+          ExpoTrackPlayerModule.setTrackSourceListenerEnabled?.(true);
+        }
       } catch (error) {
         nativeSubscription?.remove();
         nativeSubscription = null;
@@ -533,11 +575,22 @@ export const TrackPlayer = {
   ): { remove: () => void } {
     const listeners = eventListeners[event] as Set<(data: EventPayloadMap[E]) => void> | undefined;
     if (listeners) {
+      const wasEmpty = listeners.size === 0;
       listeners.add(listener);
+      if (event === Event.TrackSourceRequested && wasEmpty) {
+        ExpoTrackPlayerModule.setTrackSourceListenerEnabled?.(true);
+      }
     } else {
       console.warn(`[expo-track-player] Event ${event} is not supported by addEventListener.`);
     }
-    return { remove: () => listeners?.delete(listener) };
+    return {
+      remove: () => {
+        const deleted = listeners?.delete(listener);
+        if (event === Event.TrackSourceRequested && deleted && listeners?.size === 0) {
+          ExpoTrackPlayerModule.setTrackSourceListenerEnabled?.(false);
+        }
+      },
+    };
   },
 };
 

@@ -17,7 +17,16 @@ class AudioSource(
     @Field val duration: Double? = null,
     @Field val isLive: Boolean? = null,
     @Field val mimeType: String? = null,
+    @Field val expiresAt: Double? = null,
     @Field val extras: Map<String, Any?>? = null,
+) : Record
+
+@OptimizedRecord
+class TrackSourcePatch(
+    @Field val uri: String? = null,
+    @Field val headers: Map<String, String>? = null,
+    @Field val mimeType: String? = null,
+    @Field val expiresAt: Double? = null,
 ) : Record
 
 enum class LoopMode(val value: String) : Enumerable {

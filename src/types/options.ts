@@ -9,6 +9,8 @@ export interface Track {
   duration?: number;
   isLive?: boolean;
   mimeType?: string;
+  /** Optional Unix ms timestamp when `uri` expires. */
+  expiresAt?: number;
   extras?: Record<string, unknown>;
 }
 
@@ -176,4 +178,20 @@ export interface RemoteForwardEvent {
 
 export interface RemoteBackwardEvent {
   interval: number;
+}
+
+export type TrackSourceRequestedReason = "missing" | "expired" | "error";
+
+export type TrackSourcePatch = Partial<Pick<Track, "uri" | "headers" | "mimeType" | "expiresAt">>;
+
+export interface TrackSourceRequestedEvent {
+  index: number;
+  track: Track;
+  reason: TrackSourceRequestedReason;
+  error?: PlaybackErrorEvent;
+  /**
+   * Single-use, request-scoped resolver to supply a fresh source patch
+   * (or pass `null` to fail/abort normally).
+   */
+  resolve: (source: TrackSourcePatch | null) => void;
 }

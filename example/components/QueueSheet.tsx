@@ -38,15 +38,15 @@ export function QueueSheet({
       <Row
         alignment="center"
         spacing={8}
-        style={{ paddingHorizontal: 20, paddingTop: 16, width: "100%" }}
+        style={{ paddingHorizontal: 20, paddingTop: 16, paddingBottom: 8, width: "100%" }}
       >
-        <Text textStyle={{ fontSize: 18, fontWeight: "bold" }}>
-          {queueType === "actual" ? "Actual Queue" : "Playback Queue"}
+        <Text textStyle={{ fontSize: 18, fontWeight: "bold", color: "#0F172A" }}>
+          {`${queueType === "actual" ? "Queue" : "Playback Order"} (${activeQueueIndices.length})`}
         </Text>
         <Spacer />
         {queueType === "playback" && (
           <Button variant="text" onPress={() => TrackPlayer.reshuffle()}>
-            <Text textStyle={{ color: "#4F46E5", fontSize: 14 }}>Reshuffle</Text>
+            <Text textStyle={{ color: "#4F46E5", fontSize: 14, fontWeight: "600" }}>Reshuffle</Text>
           </Button>
         )}
         {queueType === "actual" && (
@@ -57,17 +57,17 @@ export function QueueSheet({
               onLog("Cleared Queue");
             }}
           >
-            <Text textStyle={{ color: "red", fontSize: 14 }}>Clear All</Text>
+            <Text textStyle={{ color: "#DC2626", fontSize: 14, fontWeight: "600" }}>Clear All</Text>
           </Button>
         )}
         <Button variant="text" onPress={() => TrackPlayer.setShuffleMode(!isShuffle)}>
-          <AppIcon icon={ICONS.shuffle} size={22} color={isShuffle ? "#4F46E5" : "#6B7280"} />
+          <AppIcon icon={ICONS.shuffle} size={22} color={isShuffle ? "#4F46E5" : "#64748B"} />
         </Button>
       </Row>
 
       {activeQueueIndices.length === 0 ? (
-        <Column style={{ paddingTop: 40 }} alignment="center">
-          <Text textStyle={{ color: "#9CA3AF", fontSize: 15 }}>Queue is empty</Text>
+        <Column style={{ paddingTop: 40, paddingBottom: 40 }} alignment="center">
+          <Text textStyle={{ color: "#94A3B8", fontSize: 15 }}>Queue is empty</Text>
         </Column>
       ) : (
         <List>
@@ -87,11 +87,11 @@ export function QueueSheet({
                 supportingText={track.artist || "Unknown Artist"}
                 trailing={
                   <Row alignment="center" spacing={8}>
-                    <Text textStyle={{ fontSize: 12, color: "#9CA3AF" }}>
+                    <Text textStyle={{ fontSize: 12, color: "#94A3B8" }}>
                       {formatTime(track.duration || 0)}
                     </Text>
                     <Button variant="text" onPress={() => TrackPlayer.removeTrack(queueIndex)}>
-                      <AppIcon icon={ICONS.trash} size={20} color="red" />
+                      <AppIcon icon={ICONS.trash} size={20} color="#DC2626" />
                     </Button>
                   </Row>
                 }
@@ -100,9 +100,10 @@ export function QueueSheet({
                   <ArtworkThumb url={track.artwork || fallbackArtwork} size={44} radius={8} />
                 </ListItem.Leading>
                 <Text
+                  numberOfLines={1}
                   textStyle={{
                     fontWeight: isActive ? "bold" : "normal",
-                    color: isActive ? "#4338CA" : "#111827",
+                    color: isActive ? "#4338CA" : "#0F172A",
                   }}
                 >
                   {track.title || "Unknown Track"}

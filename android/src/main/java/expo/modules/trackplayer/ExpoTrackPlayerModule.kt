@@ -21,6 +21,7 @@ import expo.modules.trackplayer.models.LoopMode
 import expo.modules.trackplayer.models.Metadata
 import expo.modules.trackplayer.models.RemoteControlConfig
 import expo.modules.trackplayer.models.SetupOptions
+import expo.modules.trackplayer.models.TrackSourcePatch
 import expo.modules.trackplayer.player.AudioPlaylist
 import expo.modules.trackplayer.utils.ResourceUtils
 import kotlinx.coroutines.DelicateCoroutinesApi
@@ -59,6 +60,7 @@ class ExpoTrackPlayerModule : Module() {
             "icyMetadataReceived",
             "sleepTimerComplete",
             "autoplayTrackRequested",
+            "trackSourceRequested",
             "remotePlay",
             "remotePause",
             "remoteNext",
@@ -73,7 +75,8 @@ class ExpoTrackPlayerModule : Module() {
             val playlist = singletonPlaylist
             singletonPlaylist = null
             if (playlist != null) {
-                // Use GlobalScope because appContext.mainQueue is cancelled during reload (SDK 58 pattern).
+                // Use GlobalScope because appContext.mainQueue is cancelled during reload (SDK 58
+                // pattern).
                 GlobalScope.launch(Dispatchers.Main) {
                     playlist.destroy()
                 }
@@ -99,7 +102,14 @@ class ExpoTrackPlayerModule : Module() {
                         )
 
                     playlist.setMediaItemCreator { source ->
-                        val uriString = source.uri ?: return@setMediaItemCreator null
+                        val uriString = source.uri.orEmpty()
+                        if (uriString.isBlank()) {
+                            return@setMediaItemCreator MediaItem.Builder()
+                                .setUri(android.net.Uri.EMPTY)
+                                .setMediaId(source.id ?: "pending")
+                                .setTag(source)
+                                .build()
+                        }
                         val uri = uriString.toUri()
                         val baseUri =
                             if (ResourceUtils.isRawResource(uri)) {
@@ -273,6 +283,14 @@ class ExpoTrackPlayerModule : Module() {
 
         Function("setAutoplayTrack") { requestId: String, source: AudioSource? ->
             runOnMain { singletonPlaylist?.setAutoplayTrack(requestId, source) }
+        }
+
+        Function("setTrackSourceListenerEnabled") { enabled: Boolean ->
+            runOnMain { singletonPlaylist?.setTrackSourceListenerEnabled(enabled) }
+        }
+
+        Function("resolveTrackSource") { requestId: String, patch: TrackSourcePatch? ->
+            runOnMain { singletonPlaylist?.resolveTrackSource(requestId, patch) }
         }
     }
 

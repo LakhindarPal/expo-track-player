@@ -1,7 +1,20 @@
 import { Asset } from "expo-asset";
 import { Image } from "react-native";
 
-import type { Track } from "../types/options";
+import type { Track, TrackSourcePatch } from "../types/options";
+
+export function resolveSourcePatch(patch: TrackSourcePatch): TrackSourcePatch | null {
+  const resolved: TrackSourcePatch = { ...patch };
+  if (typeof resolved.uri === "number") {
+    const asset = Asset.fromModule(resolved.uri);
+    const sourceUri = asset.localUri ?? asset.uri;
+    if (!sourceUri) {
+      return null;
+    }
+    resolved.uri = sourceUri;
+  }
+  return resolved;
+}
 
 export function resolveSources(sources: Track[]): Track[] {
   if (!Array.isArray(sources)) {

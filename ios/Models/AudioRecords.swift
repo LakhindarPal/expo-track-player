@@ -46,3 +46,10 @@ struct BrowseNodeRecord: Record {
   @Field var extras: [String: Any]?
   @Field var children: [BrowseNodeRecord]?
 }
+
+struct TrackSourcePatch: Record {
+  @Field var uri: String?
+  @Field var headers: [String: String]?
+  @Field var mimeType: String?
+  @Field var expiresAt: Double?
+}

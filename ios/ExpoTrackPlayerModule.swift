@@ -39,6 +39,7 @@ public class ExpoTrackPlayerModule: Module {
       "icyMetadataReceived",
       "sleepTimerComplete",
       "autoplayTrackRequested",
+      "trackSourceRequested",
       "remotePlay",
       "remotePause",
       "remoteNext",
@@ -218,6 +219,18 @@ public class ExpoTrackPlayerModule: Module {
     Function("setAutoplayTrack") { (requestId: String, source: AudioSource?) in
       DispatchQueue.main.async {
         self.singletonPlaylist?.setAutoplayTrack(requestId: requestId, source: source)
+      }
+    }
+
+    Function("setTrackSourceListenerEnabled") { (enabled: Bool) in
+      DispatchQueue.main.async {
+        self.singletonPlaylist?.setTrackSourceListenerEnabled(enabled)
+      }
+    }
+
+    Function("resolveTrackSource") { (requestId: String, patch: TrackSourcePatch?) in
+      DispatchQueue.main.async {
+        self.singletonPlaylist?.resolveTrackSource(requestId: requestId, patch: patch)
       }
     }
   }

@@ -3,7 +3,7 @@ import Combine
 import Foundation
 
 extension AudioPlaylist: AVPlayerItemMetadataOutputPushDelegate {
-  func syncPlayer(startingAt index: Int, autoplay: Bool) {
+  func syncPlayer(startingAt index: Int, autoplay: Bool, skipProactiveRefresh: Bool = false) {
     guard queueManager.actualQueue.indices.contains(index) else {
       player.removeAllItems()
       return
@@ -13,7 +13,13 @@ extension AudioPlaylist: AVPlayerItemMetadataOutputPushDelegate {
     player.removeAllItems()
     playerItemsByIndex.removeAll()
 
-    guard let currentItem = AudioUtils.createAVPlayerItem(from: queueManager.actualQueue[index]) else {
+    let source = queueManager.actualQueue[index]
+    if !skipProactiveRefresh,
+       requestProactiveRefreshIfNeeded(index: index, resumeTime: 0, wasPlaying: autoplay) {
+      return
+    }
+
+    guard let currentItem = AudioUtils.createAVPlayerItem(from: source) else {
       emitError(code: "decoding", message: "Invalid track URI", trackIndex: index)
       return
     }
@@ -104,6 +110,7 @@ extension AudioPlaylist: AVPlayerItemMetadataOutputPushDelegate {
 
         if let match = self.playerItemsByIndex.first(where: { $0.value === newItem }),
            match.key != self.queueManager.currentTrackIndex {
+          self.trackSourceManager.resetAttemptState()
           self.queueManager.skipTo(actualIndex: match.key)
           self.icyMetadataManager.reset()
           let reason = self.pendingAutoplayTransitionIndex == match.key ? "autoplay" : "completed"
@@ -181,13 +188,51 @@ extension AudioPlaylist: AVPlayerItemMetadataOutputPushDelegate {
     failedEndObserver = NotificationCenter.default.addObserver(forName: .AVPlayerItemFailedToPlayToEndTime, object: item, queue: .main) { [weak self] notification in
       guard let self, self.itemGeneration == gen else { return }
       let nsError = notification.userInfo?[AVPlayerItemFailedToPlayToEndTimeErrorKey] as? NSError
-      self.emitError(code: Self.classifyError(nsError), message: nsError?.localizedDescription ?? "Playback failed", trackIndex: self.queueManager.currentTrackIndex)
+      self.handleItemFailure(item: item, error: nsError)
     }
+    itemStatusCancellable = item.publisher(for: \.status)
+      .receive(on: DispatchQueue.main)
+      .sink { [weak self, weak item] status in
+        guard let self, let item, self.itemGeneration == gen, status == .failed else { return }
+        self.handleItemFailure(item: item, error: item.error as NSError?)
+      }
+  }
+
+  func requestProactiveRefreshIfNeeded(index: Int, resumeTime: Double, wasPlaying: Bool) -> Bool {
+    guard queueManager.actualQueue.indices.contains(index),
+          let refreshReason = trackSourceManager.needsProactiveRefresh(index: index, source: queueManager.actualQueue[index]) else {
+      return false
+    }
+    player.pause()
+    trackSourceManager.request(index: index, reason: refreshReason, resumeTime: resumeTime, wasPlaying: wasPlaying)
+    return true
+  }
+
+  private func handleItemFailure(item: AVPlayerItem, error: NSError?) {
+    let idx = queueManager.currentTrackIndex
+    let code = Self.classifyError(error)
+    let message = error?.localizedDescription ?? "Playback failed"
+    if TrackSourceManager.isAuthOrGoneHttpError(item: item, error: error),
+       trackSourceManager.canRetryError(index: idx) {
+      let shouldResume = isPlaying || player.timeControlStatus == .waitingToPlayAtSpecifiedRate
+      trackSourceManager.request(
+        index: idx,
+        reason: "error",
+        resumeTime: currentTime,
+        wasPlaying: shouldResume,
+        errorCode: code,
+        errorMessage: message
+      )
+      return
+    }
+    emitError(code: code, message: message, trackIndex: idx)
   }
 
   func detachEndObservers() {
     if let endTimeObserver { NotificationCenter.default.removeObserver(endTimeObserver) }
     if let failedEndObserver { NotificationCenter.default.removeObserver(failedEndObserver) }
+    itemStatusCancellable?.cancel()
+    itemStatusCancellable = nil
     endTimeObserver = nil
     failedEndObserver = nil
     observedItemId = nil
@@ -255,7 +300,7 @@ extension AudioPlaylist: AVPlayerItemMetadataOutputPushDelegate {
     hasError = true
     emitIsPlayingIfChanged(false)
     emitEvent("playbackError", ["code": code, "message": message, "trackIndex": trackIndex])
-    emitPlaybackState("error", error: message)
+    emitPlaybackState("error")
   }
 
   func emitQueueChanged(reason: String) {

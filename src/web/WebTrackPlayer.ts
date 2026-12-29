@@ -8,6 +8,7 @@ import type {
   SetupOptions,
   Track,
   TrackChangedReason,
+  TrackSourcePatch,
 } from "../types/options";
 
 import {
@@ -25,6 +26,7 @@ import {
   INTERNAL_SLEEP_TIMER_COMPLETE,
   INTERNAL_STATE_CHANGED,
   INTERNAL_TRACK_CHANGED,
+  INTERNAL_TRACK_SOURCE_REQUESTED,
   INTERNAL_VOLUME_CHANGED,
 } from "../types/events";
 import { PlaybackState, RepeatMode } from "../types/options";
@@ -32,11 +34,13 @@ import { AutoplayController } from "./AutoplayController";
 import { type EngineState, HtmlAudioEngine } from "./engines/HtmlAudioEngine";
 import { MediaSessionController } from "./MediaSessionController";
 import { QueueOrder } from "./QueueOrder";
+import { TrackSourceController } from "./TrackSourceController";
 import { WebIcyMetadataExtractor } from "./utils/WebIcyMetadataExtractor";
 
 export class WebTrackPlayer extends EventEmitter<Record<string, (...args: unknown[]) => void>> {
   private readonly queueOrder = new QueueOrder();
   private readonly autoplay: AutoplayController;
+  private readonly trackSource: TrackSourceController;
   private readonly engine: HtmlAudioEngine;
   private readonly mediaSession: MediaSessionController;
   private readonly icyExtractor: WebIcyMetadataExtractor;
@@ -55,7 +59,7 @@ export class WebTrackPlayer extends EventEmitter<Record<string, (...args: unknow
       onStateChange: (st) => this.handleEngineState(st),
       onEnded: () => this.handleEnded(),
       onTimeUpdate: (pos, dur, buffered) => this.handleTimeUpdate(pos, dur, buffered),
-      onError: (code, msg) => this.handleError(code, msg),
+      onError: (code, msg, mediaErrorCode) => this.handleError(code, msg, mediaErrorCode),
     });
 
     this.autoplay = new AutoplayController({
@@ -76,6 +80,55 @@ export class WebTrackPlayer extends EventEmitter<Record<string, (...args: unknow
       },
       onWaitingForNext: () => this.emitState(PlaybackState.Buffering),
       onEndedWithoutTrack: () => this.emitQueueEnded(),
+    });
+
+    this.trackSource = new TrackSourceController({
+      onRequest: (req) => {
+        this.emit(INTERNAL_TRACK_SOURCE_REQUESTED, {
+          requestId: req.requestId,
+          index: req.index,
+          reason: req.reason,
+          error: req.error,
+        });
+      },
+      onWaiting: () => this.emitState(PlaybackState.Buffering),
+      onResolved: (req, patch) => {
+        const existing = this.queueOrder.tracks[req.index];
+        if (!existing) {
+          return;
+        }
+        const updated: Track = {
+          ...existing,
+          ...patch,
+        };
+        if (patch.uri !== undefined && patch.expiresAt === undefined) {
+          delete updated.expiresAt;
+        }
+        this.queueOrder.tracks[req.index] = updated;
+        this.emitQueueChanged("replace");
+        if (req.index === this.queueOrder.currentIndex) {
+          this.mediaSession.updateMetadata(updated);
+          this.loadTrackAudio(updated, req.wasPlaying);
+          if (
+            typeof updated.uri === "string" &&
+            updated.uri.trim().length > 0 &&
+            req.resumePosition > 0
+          ) {
+            this.engine.seekTo(req.resumePosition);
+          }
+          this.preloadNextIfNeeded();
+          this.evaluateAutoplay();
+        }
+      },
+      onFailed: (req) => {
+        const code = req.error?.code ?? "network";
+        const message =
+          req.error?.message ??
+          (req.reason === "missing"
+            ? "Track source URI is missing"
+            : "Track source URL expired and refresh failed");
+        this.emitErrorAndState(code, message, req.index);
+      },
     });
 
     this.mediaSession = new MediaSessionController({
@@ -116,9 +169,19 @@ export class WebTrackPlayer extends EventEmitter<Record<string, (...args: unknow
   play(): void {
     if (this.queueOrder.currentIndex < 0 && this.queueOrder.tracks.length > 0) {
       this.skipTo(this.queueOrder.playbackOrder[0] ?? 0, "skipped-to");
-    } else {
-      this.engine.play();
+      return;
     }
+    if (
+      this.requestProactiveRefreshIfNeeded(
+        this.queueOrder.currentIndex,
+        this.queueOrder.currentTrack,
+        this.engine.currentTime,
+        true,
+      )
+    ) {
+      return;
+    }
+    this.engine.play();
   }
 
   pause(): void {
@@ -128,11 +191,9 @@ export class WebTrackPlayer extends EventEmitter<Record<string, (...args: unknow
   stop(): void {
     this.clearSleepTimer();
     this.autoplay.cancel();
-    this.icyExtractor.stop();
+    this.resetTrackSource();
     this.queueOrder.clear();
-    this.engine.stop();
-    this.emitIsPlaying(false);
-    this.emitState(PlaybackState.Idle);
+    this.resetToEmptyQueue();
     this.emitQueueChanged("clear");
   }
 
@@ -181,21 +242,18 @@ export class WebTrackPlayer extends EventEmitter<Record<string, (...args: unknow
     if (reason === "skipped-to" || reason === "skipped-previous") {
       this.autoplay.cancel();
     }
+    this.resetTrackSource();
     this.queueOrder.currentIndex = index;
     const track = this.queueOrder.tracks[index];
 
     this.emit(INTERNAL_TRACK_CHANGED, { track: index, reason });
     this.mediaSession.updateMetadata(track);
 
-    if (typeof track.uri === "string") {
-      this.engine.load(track.uri, true);
-      if (track.isLive && this.updateMetadataFromIcy) {
-        this.icyExtractor.start(track.uri);
-      } else {
-        this.icyExtractor.stop();
-      }
+    if (this.requestProactiveRefreshIfNeeded(index, track, 0, true)) {
+      return;
     }
 
+    this.loadTrackAudio(track, true);
     this.preloadNextIfNeeded();
     this.evaluateAutoplay();
   }
@@ -296,11 +354,7 @@ export class WebTrackPlayer extends EventEmitter<Record<string, (...args: unknow
     }
     this.autoplay.cancel();
     if (this.queueOrder.tracks.length === 0) {
-      this.engine.stop();
-      this.icyExtractor.stop();
-      this.mediaSession.updateMetadata(null);
-      this.emitIsPlaying(false);
-      this.emitState(PlaybackState.Idle);
+      this.resetToEmptyQueue();
       this.emitQueueChanged("remove");
       return;
     }
@@ -328,11 +382,7 @@ export class WebTrackPlayer extends EventEmitter<Record<string, (...args: unknow
     const { replacedCurrent } = this.queueOrder.replaceTracks(fromIndex, toIndex, tracks);
     this.autoplay.cancel();
     if (this.queueOrder.tracks.length === 0) {
-      this.engine.stop();
-      this.icyExtractor.stop();
-      this.mediaSession.updateMetadata(null);
-      this.emitIsPlaying(false);
-      this.emitState(PlaybackState.Idle);
+      this.resetToEmptyQueue();
       this.emitQueueChanged("replace");
       return;
     }
@@ -357,18 +407,16 @@ export class WebTrackPlayer extends EventEmitter<Record<string, (...args: unknow
   }
 
   private reloadCurrentTrack(autoplay: boolean): void {
+    const index = this.queueOrder.currentIndex;
     const track = this.queueOrder.currentTrack;
+    this.resetTrackSource();
     this.mediaSession.updateMetadata(track);
-    if (track && typeof track.uri === "string") {
-      this.engine.load(track.uri, autoplay);
-      if (track.isLive && this.updateMetadataFromIcy) {
-        this.icyExtractor.start(track.uri);
-      } else {
-        this.icyExtractor.stop();
-      }
-    } else {
-      this.icyExtractor.stop();
+
+    if (this.requestProactiveRefreshIfNeeded(index, track, 0, autoplay)) {
+      return;
     }
+
+    this.loadTrackAudio(track, autoplay);
   }
 
   moveTrack(fromIndex: number, toIndex: number): void {
@@ -396,6 +444,7 @@ export class WebTrackPlayer extends EventEmitter<Record<string, (...args: unknow
 
   setQueue(tracks: Track[]): void {
     this.autoplay.cancel();
+    this.resetTrackSource();
     const reason = this.queueOrder.setQueue(tracks);
     this.emitQueueChanged(reason);
     if (this.queueOrder.currentIndex >= 0) {
@@ -407,23 +456,16 @@ export class WebTrackPlayer extends EventEmitter<Record<string, (...args: unknow
       this.preloadNextIfNeeded();
       this.evaluateAutoplay();
     } else {
-      this.engine.stop();
-      this.icyExtractor.stop();
-      this.mediaSession.updateMetadata(null);
-      this.emitIsPlaying(false);
-      this.emitState(PlaybackState.Idle);
+      this.resetToEmptyQueue();
     }
   }
 
   clearQueue(): void {
     this.clearSleepTimer();
     this.autoplay.cancel();
+    this.resetTrackSource();
     this.queueOrder.clear();
-    this.engine.stop();
-    this.icyExtractor.stop();
-    this.mediaSession.updateMetadata(null);
-    this.emitIsPlaying(false);
-    this.emitState(PlaybackState.Idle);
+    this.resetToEmptyQueue();
     this.emitQueueChanged("clear");
   }
 
@@ -461,6 +503,59 @@ export class WebTrackPlayer extends EventEmitter<Record<string, (...args: unknow
 
   setAutoplayTrack(requestId: string, track: Track | null): void {
     this.autoplay.setTrack(requestId, track);
+  }
+
+  setTrackSourceListenerEnabled(enabled: boolean): void {
+    this.trackSource.hasListener = Boolean(enabled);
+    if (!enabled) {
+      this.trackSource.cancel();
+    }
+  }
+
+  resolveTrackSource(requestId: string, patch: TrackSourcePatch | null): void {
+    this.trackSource.resolve(requestId, patch);
+  }
+
+  private resetTrackSource(): void {
+    this.trackSource.cancel();
+    this.trackSource.resetAttemptState();
+  }
+
+  private requestProactiveRefreshIfNeeded(
+    index: number,
+    track: Track | null,
+    resumePosition: number,
+    wasPlaying: boolean,
+  ): boolean {
+    const refreshReason = this.trackSource.needsProactiveRefresh(index, track);
+    if (!refreshReason) {
+      return false;
+    }
+    this.engine.pause();
+    this.icyExtractor.stop();
+    this.trackSource.request({ index, reason: refreshReason, resumePosition, wasPlaying });
+    return true;
+  }
+
+  private loadTrackAudio(track: Track | null, autoplay: boolean): void {
+    if (track && typeof track.uri === "string" && track.uri.trim().length > 0) {
+      this.engine.load(track.uri, autoplay);
+      if (track.isLive && this.updateMetadataFromIcy) {
+        this.icyExtractor.start(track.uri);
+      } else {
+        this.icyExtractor.stop();
+      }
+    } else {
+      this.icyExtractor.stop();
+    }
+  }
+
+  private resetToEmptyQueue(): void {
+    this.engine.stop();
+    this.icyExtractor.stop();
+    this.mediaSession.updateMetadata(null);
+    this.emitIsPlaying(false);
+    this.emitState(PlaybackState.Idle);
   }
 
   private afterQueueMutation(reason: string): void {
@@ -558,15 +653,31 @@ export class WebTrackPlayer extends EventEmitter<Record<string, (...args: unknow
     this.mediaSession.updatePositionState({ position, duration, playbackRate: this.speed });
   }
 
-  private handleError(code: ErrorCode, message: string): void {
+  private handleError(code: ErrorCode, message: string, mediaErrorCode?: number): void {
+    const index = this.queueOrder.currentIndex;
+    const isRetryable = mediaErrorCode === 2 || mediaErrorCode === 4;
+    if (isRetryable && this.trackSource.canRetryError(index)) {
+      this.trackSource.request({
+        index,
+        reason: "error",
+        resumePosition: this.engine.currentTime,
+        wasPlaying: this.lastIsPlaying,
+        error: { code, message },
+      });
+      return;
+    }
+    this.emitErrorAndState(code, message, index);
+  }
+
+  private emitErrorAndState(code: ErrorCode, message: string, index: number): void {
     this.emitIsPlaying(false);
     this.emit(INTERNAL_PLAYBACK_ERROR, {
       code,
       message,
-      trackIndex: this.queueOrder.currentIndex >= 0 ? this.queueOrder.currentIndex : undefined,
+      trackIndex: index >= 0 ? index : undefined,
     });
     this.lastState = PlaybackState.Error;
-    this.emit(INTERNAL_STATE_CHANGED, { state: PlaybackState.Error, error: message });
+    this.emit(INTERNAL_STATE_CHANGED, { state: PlaybackState.Error });
   }
 
   private emitQueueChanged(reason: string): void {

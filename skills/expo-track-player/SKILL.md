@@ -3,9 +3,9 @@ name: expo-track-player
 description: >-
   Use this skill when integrating, configuring, or debugging audio playback with
   expo-track-player in Expo apps (iOS, Android, Web) — including setup, queues,
-  shuffle and playbackOrder, RepeatMode.Autoplay, remote controls, ICY live-stream
-  metadata, Android Auto/CarPlay browse trees, AirPlayButton, sleep timers, and
-  React hooks.
+  shuffle and playbackOrder, RepeatMode.Autoplay, Event.TrackSourceRequested
+  (lazy/expiring URLs), remote controls, ICY live-stream metadata, Android
+  Auto/CarPlay browse trees, AirPlayButton, sleep timers, and React hooks.
 license: MIT
 ---
 
@@ -156,6 +156,22 @@ const sub = TrackPlayer.addEventListener(Event.AutoplayTrackRequested, async (ev
 });
 ```
 
+### Lazy & Expiring Sources (`Event.TrackSourceRequested`)
+
+- Zero cost for normal tracks — never fires unless a listener is attached **and** one of 3 cases holds:
+  1. `reason: "missing"` — `track.uri` is blank/empty (lazy resolution).
+  2. `reason: "expired"` — `track.expiresAt` is set and `Date.now() >= track.expiresAt - 10_000`.
+  3. `reason: "error"` — HTTP `401`/`403`/`410` on Android/iOS, or `MEDIA_ERR_NETWORK` (`2`) / `MEDIA_ERR_SRC_NOT_SUPPORTED` (`4`) on Web (max 1 reactive retry per load attempt, preserving position and play state).
+- `event.resolve(patch | null)` is **single-use and request-scoped** (10s safety timeout; cancelled on skip, `stop()`, `clearQueue()`, or `setQueue()`).
+- Resolved patches (`uri`, `headers`, `mimeType`, `expiresAt`) update the queue item and sync back to the JS store. Providing a fresh `uri` with `expiresAt` omitted clears any stale `expiresAt`.
+
+```ts
+const sub = TrackPlayer.addEventListener(Event.TrackSourceRequested, async (event) => {
+  const fresh = await refreshSignedUrl(event.track.id);
+  event.resolve(fresh ? { uri: fresh.url, expiresAt: fresh.expiresAt } : null);
+});
+```
+
 ### Live Streams & ICY Metadata
 
 - Set `isLive: true` on the `Track` and `isLiveStream: true` in `setRemoteControls(...)`.
@@ -169,7 +185,8 @@ const sub = TrackPlayer.addEventListener(Event.AutoplayTrackRequested, async (ev
 
 ## 3. Gotchas & Subtle Contracts
 
-- **Asset resolution gap:** `addTrack`, `addTracks`, `insertTrack`, `insertTracks`, `replaceTrack`, `replaceTracks`, `setQueue`, and `setAutoplayTrack` automatically resolve local `require(...)` numbers for `uri` and `artwork`. **`setBrowseTree` and `updateMetadata` do NOT** — pass resolved string URIs there.
+- **Asset resolution gap:** `addTrack`, `addTracks`, `insertTrack`, `insertTracks`, `replaceTrack`, `replaceTracks`, `setQueue`, and `setAutoplayTrack` automatically resolve local `require(...)` numbers for `uri` and `artwork`, and `TrackSourceRequested`'s `event.resolve(...)` resolves local `require(...)` numbers for `uri`. **`setBrowseTree` and `updateMetadata` do NOT** — pass resolved string URIs there.
+- **Internal request-scoped callbacks:** Never call `setAutoplayTrack`, `resolveTrackSource`, or `setTrackSourceListenerEnabled` directly on `TrackPlayer` — they are internal bridge methods only. Use `event.setAutoplayTrack(...)` and `event.resolve(...)`. `TrackSourceRequested` is listener-gated (`0 ↔ 1` sync toggle, re-synced after `setup()`), so apps without a subscriber fail immediately without a 10s wait.
 - **Clamping & silent fallbacks:**
   - `seekTo(s)`: clamped to `[0, Infinity)`; non-finite ignored with warning.
   - `setVolume(v)`: clamped to `[0, 1]`.

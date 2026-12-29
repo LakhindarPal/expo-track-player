@@ -6,7 +6,7 @@ interface HtmlAudioCallbacks {
   onStateChange(state: EngineState): void;
   onEnded(): void;
   onTimeUpdate(position: number, duration: number, bufferedPosition: number): void;
-  onError(code: ErrorCode, message: string): void;
+  onError(code: ErrorCode, message: string, mediaErrorCode?: number): void;
 }
 
 export const safeDuration = (duration: number): number =>
@@ -105,7 +105,7 @@ export class HtmlAudioEngine {
           const message = err
             ? `Audio playback error code ${err.code}: ${err.message || "unknown"}`
             : "Playback error";
-          this.callbacks.onError(classifyMediaError(err), message);
+          this.callbacks.onError(classifyMediaError(err), message, err?.code);
         },
       ],
     ];

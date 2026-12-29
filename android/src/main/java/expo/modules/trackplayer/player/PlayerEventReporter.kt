@@ -26,6 +26,10 @@ internal class PlayerEventReporter(
     private val onPlayingStarted: () -> Unit,
     private val onMetadata: (Media3Metadata) -> Unit,
     private val onShuffleChanged: (Boolean) -> Unit,
+    private val isSourceRequestPending: () -> Boolean = { false },
+    private val onPlayerErrorIntercept:
+        ((error: PlaybackException, code: String, message: String) -> Boolean)? =
+        null,
 ) {
     @Volatile
     var isPlayingSnapshot = false
@@ -150,14 +154,19 @@ internal class PlayerEventReporter(
         emitEvent("isPlayingChanged", mapOf("isPlaying" to isPlaying))
     }
 
-    fun sendPlaybackStateUpdate(error: String? = player.playerError?.message) {
+    fun clearErrorState() {
+        hasErrorState = false
+    }
+
+    fun sendPlaybackStateUpdate(error: String? = null) {
         val stateStr =
-            when (player.playbackState) {
-                Player.STATE_IDLE ->
+            when {
+                isSourceRequestPending() -> "buffering"
+                player.playbackState == Player.STATE_IDLE ->
                     if (hasErrorState || player.playerError != null) "error" else "idle"
-                Player.STATE_BUFFERING -> "buffering"
-                Player.STATE_READY -> "ready"
-                Player.STATE_ENDED -> "ended"
+                player.playbackState == Player.STATE_BUFFERING -> "buffering"
+                player.playbackState == Player.STATE_READY -> "ready"
+                player.playbackState == Player.STATE_ENDED -> "ended"
                 else -> "idle"
             }
         if (stateStr == lastReportedState && error == null) return
@@ -179,12 +188,6 @@ internal class PlayerEventReporter(
     }
 
     private fun emitClassifiedError(error: PlaybackException) {
-        hasErrorState = true
-        android.util.Log.e(
-            "ExpoTrackPlayer",
-            "Playback error (${error.errorCodeName}): ${error.message}",
-            error,
-        )
         val code =
             when (error.errorCode) {
                 PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED,
@@ -207,14 +210,29 @@ internal class PlayerEventReporter(
 
                 else -> "unknown"
             }
+        val message = error.message ?: "Playback error"
+        if (onPlayerErrorIntercept?.invoke(error, code, message) == true) {
+            return
+        }
+        hasErrorState = true
+        android.util.Log.e(
+            "ExpoTrackPlayer",
+            "Playback error (${error.errorCodeName}): ${error.message}",
+            error,
+        )
+        emitError(code, message, player.currentMediaItemIndex)
+    }
+
+    fun emitError(code: String, message: String, trackIndex: Int) {
+        hasErrorState = true
         emitEvent(
             "playbackError",
             mapOf(
                 "code" to code,
-                "message" to (error.message ?: "Playback error"),
-                "trackIndex" to player.currentMediaItemIndex,
+                "message" to message,
+                "trackIndex" to trackIndex,
             ),
         )
-        sendPlaybackStateUpdate(error.message ?: "Playback error")
+        sendPlaybackStateUpdate()
     }
 }
