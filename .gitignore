@@ -1,19 +1,17 @@
-# OSX
-#
+# macOS
 .DS_Store
 
-# VSCode
+# Editor
 .vscode/
+.idea/
 jsconfig.json
 
-# Xcode
-#
-build/
+# Xcode / iOS
 *.pbxuser
 !default.pbxuser
 *.mode1v3
 !default.mode1v3
-*.mode2v3
+*.mode2v3/specification
 !default.mode2v3
 *.perspectivev3
 !default.perspectivev3
@@ -26,12 +24,10 @@ DerivedData
 *.xcuserstate
 project.xcworkspace
 
-# Android/IJ
-#
+# Android
 .classpath
 .cxx
 .gradle
-.idea
 .project
 .settings
 local.properties
@@ -39,31 +35,24 @@ android.iml
 android/app/libs
 android/keystores/debug.keystore
 
-# Cocoapods
-#
-example/ios/Pods
-
-# Ruby
-example/vendor/
-
-# node.js
-#
+# Node / Build / Coverage
 node_modules/
-npm-debug.log
-yarn-debug.log
-yarn-error.log
+build/
+coverage/
+*.tsbuildinfo
+*.tgz
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
 
 # Expo
-.expo/*
+.expo/
 
-coverage
-*.tsbuildinfo
-plugin/build/
+# Env
+.env
+.env*.local
 
-specification
-example
-build
-.vscode
-
-feedback.md
-expo-track-player.md
+# Example app generated files
+example/ios/
+example/android/
+example/vendor/

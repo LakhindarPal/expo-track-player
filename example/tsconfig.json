@@ -1,0 +1,10 @@
+{
+  "extends": "expo/tsconfig.base",
+  "compilerOptions": {
+    "strict": true,
+    "paths": {
+      "expo-track-player": ["../src/index"],
+      "expo-track-player/*": ["../src/*"]
+    }
+  }
+}

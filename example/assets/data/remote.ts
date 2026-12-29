@@ -1,0 +1,65 @@
+export const remoteTracks = [
+  [
+    {
+      id: "strauss",
+      uri: "https://sveltejs.github.io/assets/music/strauss.mp3",
+      title: "The Blue Danube Waltz",
+      artist: "Johann Strauss",
+      duration: 180,
+    },
+    {
+      id: "holst",
+      uri: "https://sveltejs.github.io/assets/music/holst.mp3",
+      title: "Mars, the Bringer of War",
+      artist: "Gustav Holst",
+      duration: 420,
+    },
+    {
+      id: "satie",
+      uri: "https://sveltejs.github.io/assets/music/satie.mp3",
+      title: "Gymnopédie no. 1",
+      artist: "Erik Satie",
+      duration: 215,
+    },
+    {
+      id: "mozart",
+      uri: "https://sveltejs.github.io/assets/music/mozart.mp3",
+      title: "Requiem in D minor, K. 626 - III. Sequence - Lacrymosa",
+      artist: "Wolfgang Amadeus Mozart",
+      duration: 195,
+    },
+  ],
+  [
+    {
+      id: "escape-your-love-412230",
+      title: "Escape Your Love",
+      artist: "FASSounds",
+      artwork: "https://cdn.pixabay.com/audio/2025/09/29/07-04-43-418_200x200.jpg",
+      uri: "https://cdn.pixabay.com/audio/2025/09/29/audio_77a36612dd.mp3",
+      duration: 138,
+    },
+    {
+      id: "medicine-364031",
+      title: "Medicine",
+      artist: "Gvidon",
+      artwork: "https://cdn.pixabay.com/audio/2025/06/26/05-29-56-305_200x200.png",
+      uri: "https://cdn.pixabay.com/audio/2025/06/23/audio_61f7224981.mp3",
+      duration: 158,
+    },
+    {
+      id: "/organic-flow-1015-485950",
+      title: "Organic Flow [10/15]",
+      artist: "AberrantRealities",
+      artwork: "https://cdn.pixabay.com/audio/2026/02/16/20-21-01-549_200x200.jpg",
+      uri: "https://cdn.pixabay.com/audio/2026/02/16/audio_319aa4d8db.mp3",
+      duration: 132,
+    },
+    {
+      id: "town-10169",
+      title: "Town",
+      artist: "BeCorbal",
+      uri: "https://cdn.pixabay.com/audio/2021/11/01/audio_00fa5593f3.mp3",
+      duration: 182,
+    },
+  ],
+];
