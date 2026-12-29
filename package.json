@@ -43,6 +43,9 @@
     "type": "git",
     "url": "git+https://github.com/LakhindarPal/expo-track-player.git"
   },
+  "directories": {
+    "example": "example"
+  },
   "files": [
     "build",
     "android",
@@ -72,8 +75,7 @@
     "./package.json": "./package.json"
   },
   "publishConfig": {
-    "access": "public",
-    "tag": "alpha"
+    "access": "public"
   },
   "scripts": {
     "build": "bun scripts/build.ts",
@@ -84,11 +86,12 @@
     "prepare": "bun scripts/prepare.ts",
     "open:ios": "bun scripts/open-ios.ts",
     "open:android": "bun scripts/open-android.ts",
-    "prepublishOnly": "npm run prepare"
+    "prepublishOnly": "bun run prepare"
   },
   "devDependencies": {
-    "@babel/core": "^7.29.7",
+    "@babel/core": "^7.29.21",
     "@testing-library/react-native": "^14.2.0",
+    "@types/bun": "^1.5.0",
     "@types/jest": "^30.0.0",
     "@types/react": "~19.3.4",
     "babel-preset-expo": "~58.0.32",
