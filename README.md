@@ -509,6 +509,18 @@ interface RemoteBackwardEvent {
 }
 ```
 
+## Agent Skills
+
+This repository includes an [Agent Skill](./skills/expo-track-player/SKILL.md) (with a full [API reference](./skills/expo-track-player/references/api-reference.md)) to help AI coding agents correctly integrate and debug `expo-track-player` without confusing it with similar libraries like `react-native-track-player`.
+
+Install it with:
+
+```bash
+npx skills add LakhindarPal/expo-track-player
+```
+
+Or copy the `skills/expo-track-player/` directory into your agent's skills folder.
+
 ## License
 
 [MIT](LICENSE)

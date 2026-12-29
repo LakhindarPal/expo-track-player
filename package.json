@@ -57,6 +57,7 @@
     "ios",
     "!ios/Tests",
     "plugin/build",
+    "skills",
     "README.md",
     "LICENSE",
     "expo-module.config.json",
