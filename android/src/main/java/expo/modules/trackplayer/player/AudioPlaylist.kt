@@ -120,9 +120,6 @@ class AudioPlaylist(
     val currentTrackIndex: Int
         get() = player.currentMediaItemIndex.takeIf { it in logicalSources.indices } ?: -1
 
-    val isPlayingSnapshot: Boolean
-        get() = reporter.isPlayingSnapshot
-
     private val reporter: PlayerEventReporter =
         PlayerEventReporter(
             player = player,

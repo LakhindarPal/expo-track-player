@@ -72,6 +72,19 @@ export interface NowPlaying {
   track: Track | null;
 }
 
+export interface PlaybackSnapshot {
+  version: 1;
+  queue: Track[];
+  playbackOrder: number[];
+  currentIndex: number;
+  currentTime: number;
+  repeatMode: RepeatMode;
+  shuffleMode: boolean;
+  playbackSpeed: number;
+  volume: number;
+  savedAt: number;
+}
+
 export const PlaybackState = {
   Idle: "idle",
   Ready: "ready",
@@ -137,6 +150,26 @@ export interface IsPlayingChangedEvent {
 
 export interface MetadataChangedEvent {
   metadata: AudioMetadata;
+}
+
+export interface RepeatModeChangedEvent {
+  previousMode: RepeatMode;
+  currentMode: RepeatMode;
+}
+
+export interface ShuffleModeChangedEvent {
+  previousEnabled: boolean;
+  currentEnabled: boolean;
+}
+
+export interface PlaybackSpeedChangedEvent {
+  previousSpeed: number;
+  currentSpeed: number;
+}
+
+export interface VolumeChangedEvent {
+  previousVolume: number;
+  currentVolume: number;
 }
 
 export interface PlaybackErrorEvent {

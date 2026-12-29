@@ -5,7 +5,6 @@ import { Event, PlaybackState, RepeatMode, type Track } from "../types";
 let mockNativeQueue: Track[] = [];
 let mockNativeOrder: number[] = [];
 let mockNativeIndex = -1;
-let mockNativeIsPlaying = false;
 let mockNativeRepeatMode: RepeatMode = RepeatMode.None;
 let mockAutoplayReqId: string | null = null;
 let mockPendingAutoplay: Track | null = null;
@@ -68,13 +67,11 @@ jest.mock("../ExpoTrackPlayerModule", () => {
       return { remove: jest.fn() };
     }),
     play: jest.fn(() => {
-      mockNativeIsPlaying = true;
       listeners[INTERNAL_STATE_CHANGED]?.({ state: PlaybackState.Ready });
       listeners[INTERNAL_IS_PLAYING_CHANGED]?.({ isPlaying: true });
       maybeRequestAutoplay();
     }),
     pause: jest.fn(() => {
-      mockNativeIsPlaying = false;
       listeners[INTERNAL_IS_PLAYING_CHANGED]?.({ isPlaying: false });
       listeners[INTERNAL_STATE_CHANGED]?.({ state: PlaybackState.Ready });
     }),
@@ -82,14 +79,12 @@ jest.mock("../ExpoTrackPlayerModule", () => {
       mockNativeQueue = [];
       mockNativeOrder = [];
       mockNativeIndex = -1;
-      mockNativeIsPlaying = false;
       mockAutoplayReqId = null;
       mockPendingAutoplay = null;
       mockWaitingForNext = false;
       listeners[INTERNAL_IS_PLAYING_CHANGED]?.({ isPlaying: false });
       listeners[INTERNAL_STATE_CHANGED]?.({ state: PlaybackState.Idle });
     }),
-    isPlaying: jest.fn(() => mockNativeIsPlaying),
     setQueue: jest.fn((tracks: Track[]) => {
       mockAutoplayReqId = null;
       mockPendingAutoplay = null;
@@ -216,7 +211,6 @@ describe("Behavioral Matrix (JS to Native Contract)", () => {
     mockNativeQueue = [];
     mockNativeOrder = [];
     mockNativeIndex = -1;
-    mockNativeIsPlaying = false;
     mockNativeRepeatMode = RepeatMode.None;
     mockAutoplayReqId = null;
     mockPendingAutoplay = null;

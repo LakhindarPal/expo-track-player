@@ -22,15 +22,14 @@ The package entry point re-exports:
 
 ### Playback
 
-| Method      | Signature                   | Description                                                                                                           |
-| ----------- | --------------------------- | --------------------------------------------------------------------------------------------------------------------- |
-| `play`      | `() => void`                | Starts or resumes playback.                                                                                           |
-| `pause`     | `() => void`                | Pauses playback.                                                                                                      |
-| `next`      | `() => void`                | Skips to the next track (or promotes autoplay on the last track in playback order).                                   |
-| `previous`  | `() => void`                | Skips to the previous track (or restarts if past 3 seconds).                                                          |
-| `seekTo`    | `(seconds: number) => void` | Seeks to a position in seconds. Clamps to `[0, Infinity)`; ignores non-finite values with a warning.                  |
-| `skipTo`    | `(index: number) => void`   | Skips to a queue item by canonical queue index. Requires a non-negative integer.                                      |
-| `isPlaying` | `() => boolean`             | Returns whether audio is currently producing output (queries native when available, falls back to JS store snapshot). |
+| Method     | Signature                   | Description                                                                                          |
+| ---------- | --------------------------- | ---------------------------------------------------------------------------------------------------- |
+| `play`     | `() => void`                | Starts or resumes playback.                                                                          |
+| `pause`    | `() => void`                | Pauses playback.                                                                                     |
+| `next`     | `() => void`                | Skips to the next track (or promotes autoplay on the last track in playback order).                  |
+| `previous` | `() => void`                | Skips to the previous track (or restarts if past 3 seconds).                                         |
+| `seekTo`   | `(seconds: number) => void` | Seeks to a position in seconds. Clamps to `[0, Infinity)`; ignores non-finite values with a warning. |
+| `skipTo`   | `(index: number) => void`   | Skips to a queue item by canonical queue index. Requires a non-negative integer.                     |
 
 ### Queue Management
 
@@ -63,13 +62,15 @@ All queue methods below that accept `Track` / `Track[]` automatically resolve lo
 
 ### Utilities
 
-| Method             | Signature                                                                                             | Description                                                                                                             |
-| ------------------ | ----------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------- |
-| `updateMetadata`   | `(metadata: AudioMetadata) => void`                                                                   | Updates lock screen and notification metadata. Does **not** call `resolveSource` on `artwork`.                          |
-| `setBrowseTree`    | `(tree: BrowseNode[]) => void`                                                                        | Sets the Android Auto / CarPlay media browse tree. Does **not** call `resolveSource` on nested `track` or `artwork`.    |
-| `setSleepTimer`    | `(durationSeconds: number) => void`                                                                   | Starts a sleep timer that pauses playback on expiry. Calls `clearSleepTimer()` if `durationSeconds <= 0` or non-finite. |
-| `clearSleepTimer`  | `() => void`                                                                                          | Cancels the active sleep timer.                                                                                         |
-| `addEventListener` | `<E extends Event>(event: E, listener: (data: EventPayloadMap[E]) => void) => { remove: () => void }` | Subscribes to a public event. Listener exceptions are caught and logged without breaking other subscribers.             |
+| Method             | Signature                                                                                             | Description                                                                                                                                                                                                                                     |
+| ------------------ | ----------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `getSnapshot`      | `() => PlaybackSnapshot`                                                                              | Returns a detached, serializable `PlaybackSnapshot` (`version: 1`, canonical `queue` without ICY overlay, `playbackOrder`, `currentIndex`, `currentTime`, `repeatMode`, `shuffleMode`, `playbackSpeed`, `volume`, `savedAt`).                   |
+| `restoreSnapshot`  | `(snapshot?: Partial<PlaybackSnapshot> \| null) => void`                                              | Best-effort restores a full or partial `PlaybackSnapshot` (always paused, safe against broken entries; skips unknown `version !== 1`). On Web, `currentTime` seeking right after setting a brand-new URL may be ignored until `loadedmetadata`. |
+| `updateMetadata`   | `(metadata: AudioMetadata) => void`                                                                   | Updates lock screen and notification metadata. Does **not** call `resolveSource` on `artwork`.                                                                                                                                                  |
+| `setBrowseTree`    | `(tree: BrowseNode[]) => void`                                                                        | Sets the Android Auto / CarPlay media browse tree. Does **not** call `resolveSource` on nested `track` or `artwork`.                                                                                                                            |
+| `setSleepTimer`    | `(durationSeconds: number) => void`                                                                   | Starts a sleep timer that pauses playback on expiry. Calls `clearSleepTimer()` if `durationSeconds <= 0` or non-finite.                                                                                                                         |
+| `clearSleepTimer`  | `() => void`                                                                                          | Cancels the active sleep timer.                                                                                                                                                                                                                 |
+| `addEventListener` | `<E extends Event>(event: E, listener: (data: EventPayloadMap[E]) => void) => { remove: () => void }` | Subscribes to a public event. Listener exceptions are caught and logged without breaking other subscribers.                                                                                                                                     |
 
 > Note: `_resetSetupStateForTesting()` exists on `TrackPlayer` for unit tests only; do not call it in app code.
 
@@ -84,6 +85,10 @@ export const Event = {
   PlaybackError: "playback-error",
   QueueChanged: "queue-changed",
   MetadataChanged: "metadata-changed",
+  RepeatModeChanged: "repeat-mode-changed",
+  ShuffleModeChanged: "shuffle-mode-changed",
+  PlaybackSpeedChanged: "playback-speed-changed",
+  VolumeChanged: "volume-changed",
   IcyMetadataReceived: "icy-metadata-received",
   SleepTimerTriggered: "sleep-timer-triggered",
   AutoplayTrackRequested: "autoplay-track-requested",
@@ -111,6 +116,10 @@ export type Event = (typeof Event)[keyof typeof Event];
 | `PlaybackError`          | `PlaybackErrorEvent`          | When playback fails due to an error (also emitted when state transitions to `PlaybackState.Error` with an error message).                                                                                                                                                |
 | `QueueChanged`           | `QueueChangedEvent`           | Whenever the logical queue or `playbackOrder` changes.                                                                                                                                                                                                                   |
 | `MetadataChanged`        | `MetadataChangedEvent`        | After the current track's runtime metadata is updated.                                                                                                                                                                                                                   |
+| `RepeatModeChanged`      | `RepeatModeChangedEvent`      | When the repeat mode changes.                                                                                                                                                                                                                                            |
+| `ShuffleModeChanged`     | `ShuffleModeChangedEvent`     | When shuffle mode is toggled (not on `reshuffle()` while already shuffled; `playbackOrder` stays out).                                                                                                                                                                   |
+| `PlaybackSpeedChanged`   | `PlaybackSpeedChangedEvent`   | When playback speed changes.                                                                                                                                                                                                                                             |
+| `VolumeChanged`          | `VolumeChangedEvent`          | When playback volume changes.                                                                                                                                                                                                                                            |
 | `IcyMetadataReceived`    | `IcyMetadataEvent`            | When ICY timed metadata is received from a live stream.                                                                                                                                                                                                                  |
 | `AutoplayTrackRequested` | `AutoplayTrackRequestedEvent` | On entering the last track in playback order while `RepeatMode.Autoplay` is active.                                                                                                                                                                                      |
 | `TrackSourceRequested`   | `TrackSourceRequestedEvent`   | Listener-gated; fires only when `track.uri` is blank (`"missing"`), `Date.now() >= expiresAt - 10_000` (`"expired"`), or on HTTP `401`/`403`/`410` (Android/iOS) / `MEDIA_ERR_NETWORK` or `MEDIA_ERR_SRC_NOT_SUPPORTED` (Web) (`"error"`, max 1 retry per load attempt). |
@@ -189,6 +198,26 @@ interface TrackSourceRequestedEvent {
 
 interface MetadataChangedEvent {
   metadata: AudioMetadata;
+}
+
+interface RepeatModeChangedEvent {
+  previousMode: RepeatMode;
+  currentMode: RepeatMode;
+}
+
+interface ShuffleModeChangedEvent {
+  previousEnabled: boolean;
+  currentEnabled: boolean;
+}
+
+interface PlaybackSpeedChangedEvent {
+  previousSpeed: number;
+  currentSpeed: number;
+}
+
+interface VolumeChangedEvent {
+  previousVolume: number;
+  currentVolume: number;
 }
 
 interface IcyMetadataEvent {
@@ -303,6 +332,19 @@ interface Progress {
 interface NowPlaying {
   index: number;
   track: Track | null;
+}
+
+interface PlaybackSnapshot {
+  version: 1;
+  queue: Track[];
+  playbackOrder: number[];
+  currentIndex: number;
+  currentTime: number;
+  repeatMode: RepeatMode;
+  shuffleMode: boolean;
+  playbackSpeed: number;
+  volume: number;
+  savedAt: number;
 }
 ```
 

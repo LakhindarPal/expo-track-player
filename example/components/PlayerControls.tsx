@@ -16,7 +16,6 @@ interface PlayerControlsProps {
   repeatMode: RepeatMode;
   isShuffle: boolean;
   queueCount: number;
-  onLog: (msg: string) => void;
   onOpenQueue: (type: "actual" | "playback") => void;
 }
 
@@ -33,7 +32,6 @@ export function PlayerControls({
   repeatMode,
   isShuffle,
   queueCount,
-  onLog,
   onOpenQueue,
 }: PlayerControlsProps) {
   const remainingTime = duration > position ? duration - position : 0;
@@ -56,7 +54,6 @@ export function PlayerControls({
             ? RepeatMode.Autoplay
             : RepeatMode.None;
     TrackPlayer.setRepeatMode(nextMode);
-    onLog(`RepeatMode: ${nextMode}`);
   };
 
   return (
@@ -155,14 +152,7 @@ export function PlayerControls({
           <AppIcon icon={ICONS.next} size={28} color="#0F172A" />
         </Button>
 
-        <Button
-          variant="text"
-          onPress={() => {
-            const nextShuffle = !isShuffle;
-            TrackPlayer.setShuffleMode(nextShuffle);
-            onLog(`Shuffle: ${nextShuffle}`);
-          }}
-        >
+        <Button variant="text" onPress={() => TrackPlayer.setShuffleMode(!isShuffle)}>
           <AppIcon icon={ICONS.shuffle} size={22} color={isShuffle ? "#4F46E5" : "#64748B"} />
         </Button>
         <Spacer />

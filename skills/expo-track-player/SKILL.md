@@ -130,7 +130,7 @@ export function MiniPlayer() {
 }
 ```
 
-Use `useIsPlaying()` / `TrackPlayer.isPlaying()` to know whether audio is actually producing output — `PlaybackState.Buffering` covers both initial load and mid-playback rebuffering.
+Use `useIsPlaying()` or `Event.IsPlayingChanged` to know whether audio is actually producing output — `PlaybackState.Buffering` covers both initial load and mid-playback rebuffering.
 
 ### Queue Management & Shuffle
 

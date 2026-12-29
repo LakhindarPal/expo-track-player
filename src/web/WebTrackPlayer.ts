@@ -152,8 +152,7 @@ export class WebTrackPlayer extends EventEmitter<Record<string, (...args: unknow
           album: metadata.album ?? current.album,
           artwork: metadata.artwork ?? current.artwork,
         };
-        this.queueOrder.tracks[this.queueOrder.currentIndex] = { ...current, ...updated };
-        this.mediaSession.updateMetadata(this.queueOrder.currentTrack);
+        this.mediaSession.updateMetadata({ ...current, ...updated });
         this.emit(INTERNAL_METADATA_CHANGED, { metadata: updated });
       }
     });
@@ -161,10 +160,6 @@ export class WebTrackPlayer extends EventEmitter<Record<string, (...args: unknow
 
   async setup(options: SetupOptions = {}): Promise<void> {
     this.updateMetadataFromIcy = options.updateMetadataFromIcy ?? false;
-  }
-
-  isPlaying(): boolean {
-    return this.lastIsPlaying;
   }
 
   play(): void {

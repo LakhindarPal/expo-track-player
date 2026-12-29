@@ -93,6 +93,20 @@ export default function App() {
       TrackPlayer.addEventListener(Event.QueueChanged, (e) =>
         addLog(`Queue updated (${e.queue.length} tracks, reason: ${e.reason})`),
       ),
+      TrackPlayer.addEventListener(Event.RepeatModeChanged, (e) =>
+        addLog(`RepeatMode: ${e.previousMode} -> ${e.currentMode}`),
+      ),
+      TrackPlayer.addEventListener(Event.ShuffleModeChanged, (e) =>
+        addLog(`Shuffle: ${e.previousEnabled} -> ${e.currentEnabled}`),
+      ),
+      TrackPlayer.addEventListener(Event.PlaybackSpeedChanged, (e) =>
+        addLog(`Speed: ${e.previousSpeed.toFixed(2)}x -> ${e.currentSpeed.toFixed(2)}x`),
+      ),
+      TrackPlayer.addEventListener(Event.VolumeChanged, (e) =>
+        addLog(
+          `Volume: ${Math.round(e.previousVolume * 100)}% -> ${Math.round(e.currentVolume * 100)}%`,
+        ),
+      ),
       TrackPlayer.addEventListener(Event.SleepTimerTriggered, () =>
         addLog("Sleep Timer triggered!"),
       ),
@@ -254,7 +268,6 @@ export default function App() {
                 repeatMode={repeatMode}
                 isShuffle={isShuffle}
                 queueCount={actualQueue.length}
-                onLog={addLog}
                 onOpenQueue={(type) => {
                   setQueueType(type);
                   setIsQueueOpen(true);

@@ -202,4 +202,45 @@ struct QueueManagerTests {
     #expect(q.currentTrackIndex == -1)
     #expect(q.playbackOrder.isEmpty)
   }
+
+  @Test("updateSource updates valid index in place and ignores out-of-bounds indices")
+  func updateSourceBounds() {
+    let q = QueueManager()
+    q.setQueue(makeSources(["a", "b"]))
+
+    var updated = q.actualQueue[1]
+    updated.uri = "https://example.com/b-fresh.mp3"
+    updated.expiresAt = 55_000
+    q.updateSource(at: 1, with: updated)
+    #expect(q.actualQueue[1].uri == "https://example.com/b-fresh.mp3")
+    #expect(q.actualQueue[1].expiresAt == 55_000)
+
+    q.updateSource(at: -1, with: updated)
+    q.updateSource(at: 99, with: updated)
+    #expect(q.count == 2)
+    #expect(q.actualQueue[0].uri == "https://example.com/a.mp3")
+  }
+
+  @Test("AudioSource resolves local/remote URLs and builds compact event dictionary")
+  func audioSourceHelpers() {
+    var empty = AudioSource()
+    empty.uri = ""
+    #expect(empty.resolvedURL == nil)
+
+    var local = AudioSource()
+    local.uri = "/var/mobile/song.mp3"
+    #expect(local.resolvedURL?.isFileURL == true)
+
+    var remote = AudioSource()
+    remote.id = "t1"
+    remote.uri = "https://example.com/t1.mp3"
+    remote.expiresAt = 12_345
+    #expect(remote.resolvedURL?.absoluteString == "https://example.com/t1.mp3")
+
+    let dict = remote.toEventDictionary()
+    #expect(dict["id"] as? String == "t1")
+    #expect(dict["uri"] as? String == "https://example.com/t1.mp3")
+    #expect(dict["expiresAt"] as? Double == 12_345)
+    #expect(dict["artist"] == nil)
+  }
 }

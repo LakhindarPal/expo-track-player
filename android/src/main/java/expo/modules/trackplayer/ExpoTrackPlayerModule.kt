@@ -156,10 +156,6 @@ class ExpoTrackPlayerModule : Module() {
         Function("next") { runOnMain { singletonPlaylist?.next() } }
         Function("previous") { runOnMain { singletonPlaylist?.previous() } }
 
-        Function("isPlaying") {
-            singletonPlaylist?.isPlayingSnapshot ?: false
-        }
-
         Function("skipTo") { index: Int ->
             if (index < 0) return@Function
             runOnMain { singletonPlaylist?.skipTo(index) }

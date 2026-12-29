@@ -98,7 +98,6 @@ class AudioPlaylist: NSObject, LockScreenPlayable {
 
   var lockScreenPlayer: AVPlayer { player }
   var isLive: Bool { queueManager.getCurrentSource()?.isLive ?? false }
-  var isPlayingSnapshot: Bool { lastReportedIsPlaying }
   var isPlaying: Bool { player.timeControlStatus == .playing && player.rate > 0 }
 
   var supportsNextTrack: Bool {

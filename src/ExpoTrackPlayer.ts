@@ -24,19 +24,24 @@ import type {
   MetadataChangedEvent,
   PlaybackEndedEvent,
   PlaybackErrorEvent,
+  PlaybackSnapshot,
+  PlaybackSpeedChangedEvent,
   PlaybackStateChangedEvent,
   QueueChangedEvent,
   RemoteBackwardEvent,
   RemoteControlConfig,
   RemoteForwardEvent,
   RemoteSeekEvent,
+  RepeatModeChangedEvent,
   SetQueueOptions,
   SetupOptions,
+  ShuffleModeChangedEvent,
   Track,
   TrackChangedEvent,
   TrackChangedReason,
   TrackSourcePatch,
   TrackSourceRequestedEvent,
+  VolumeChangedEvent,
 } from "./types/options";
 
 import ExpoTrackPlayerModule from "./ExpoTrackPlayerModule";
@@ -79,6 +84,10 @@ export interface EventPayloadMap {
   [Event.PlaybackError]: PlaybackErrorEvent;
   [Event.QueueChanged]: QueueChangedEvent;
   [Event.MetadataChanged]: MetadataChangedEvent;
+  [Event.RepeatModeChanged]: RepeatModeChangedEvent;
+  [Event.ShuffleModeChanged]: ShuffleModeChangedEvent;
+  [Event.PlaybackSpeedChanged]: PlaybackSpeedChangedEvent;
+  [Event.VolumeChanged]: VolumeChangedEvent;
   [Event.IcyMetadataReceived]: IcyMetadataEvent;
   [Event.SleepTimerTriggered]: void;
   [Event.AutoplayTrackRequested]: AutoplayTrackRequestedEvent;
@@ -101,6 +110,10 @@ const eventListeners: { [K in Event]: Set<(data: EventPayloadMap[K]) => void> } 
   [Event.PlaybackError]: new Set(),
   [Event.QueueChanged]: new Set(),
   [Event.MetadataChanged]: new Set(),
+  [Event.RepeatModeChanged]: new Set(),
+  [Event.ShuffleModeChanged]: new Set(),
+  [Event.PlaybackSpeedChanged]: new Set(),
+  [Event.VolumeChanged]: new Set(),
   [Event.IcyMetadataReceived]: new Set(),
   [Event.SleepTimerTriggered]: new Set(),
   [Event.AutoplayTrackRequested]: new Set(),
@@ -152,6 +165,31 @@ function resolveAndValidateTrack(method: string, track: Track): Track | null {
     return null;
   }
   return resolved;
+}
+
+function isValidPermutation(order: unknown, length: number): order is number[] {
+  if (!Array.isArray(order) || order.length !== length || length === 0) {
+    return false;
+  }
+  const seen = new Set<number>();
+  for (const idx of order) {
+    if (!isNonNegInt(idx) || idx >= length || seen.has(idx)) {
+      return false;
+    }
+    seen.add(idx);
+  }
+  return true;
+}
+
+function isTrackLike(item: unknown): item is Track {
+  if (!item || typeof item !== "object" || Array.isArray(item)) {
+    return false;
+  }
+  const candidate = item as Record<string, unknown>;
+  return (
+    typeof candidate.id === "string" &&
+    (typeof candidate.uri === "string" || typeof candidate.uri === "number")
+  );
 }
 
 function isValidRange(method: string, from: number, to: number): boolean {
@@ -238,18 +276,38 @@ function registerInternalListeners(): EventSubscription {
 
   on(INTERNAL_SHUFFLE_MODE_CHANGED, (raw) => {
     const e = raw as InternalShuffleModeChangeEvent;
+    const previousEnabled = store.getShuffleModeSnapshot();
     store.updateShuffleMode(e.isShuffleEnabled);
     store.updatePlaybackOrder(e.playbackOrder);
+    const currentEnabled = store.getShuffleModeSnapshot();
+    if (previousEnabled !== currentEnabled) {
+      emit(Event.ShuffleModeChanged, { previousEnabled, currentEnabled });
+    }
   });
-  on(INTERNAL_REPEAT_MODE_CHANGED, (raw) =>
-    store.updateRepeatMode((raw as InternalRepeatModeChangeEvent).repeatMode),
-  );
-  on(INTERNAL_VOLUME_CHANGED, (raw) =>
-    store.updateVolume((raw as InternalVolumeChangeEvent).volume),
-  );
-  on(INTERNAL_PLAYBACK_SPEED_CHANGED, (raw) =>
-    store.updatePlaybackSpeed((raw as InternalPlaybackSpeedChangeEvent).speed),
-  );
+  on(INTERNAL_REPEAT_MODE_CHANGED, (raw) => {
+    const previousMode = store.getRepeatModeSnapshot();
+    store.updateRepeatMode((raw as InternalRepeatModeChangeEvent).repeatMode);
+    const currentMode = store.getRepeatModeSnapshot();
+    if (previousMode !== currentMode) {
+      emit(Event.RepeatModeChanged, { previousMode, currentMode });
+    }
+  });
+  on(INTERNAL_VOLUME_CHANGED, (raw) => {
+    const previousVolume = store.getVolumeSnapshot();
+    store.updateVolume((raw as InternalVolumeChangeEvent).volume);
+    const currentVolume = store.getVolumeSnapshot();
+    if (previousVolume !== currentVolume) {
+      emit(Event.VolumeChanged, { previousVolume, currentVolume });
+    }
+  });
+  on(INTERNAL_PLAYBACK_SPEED_CHANGED, (raw) => {
+    const previousSpeed = store.getPlaybackSpeedSnapshot();
+    store.updatePlaybackSpeed((raw as InternalPlaybackSpeedChangeEvent).speed);
+    const currentSpeed = store.getPlaybackSpeedSnapshot();
+    if (previousSpeed !== currentSpeed) {
+      emit(Event.PlaybackSpeedChanged, { previousSpeed, currentSpeed });
+    }
+  });
   on(INTERNAL_METADATA_CHANGED, (raw) => {
     const evt = raw as MetadataChangedEvent;
     store.updateActiveMetadata(evt.metadata);
@@ -403,20 +461,18 @@ export const TrackPlayer = {
     store.updateSleepTimer(null);
   },
 
-  isPlaying(): boolean {
-    return typeof ExpoTrackPlayerModule.isPlaying === "function"
-      ? Boolean(ExpoTrackPlayerModule.isPlaying())
-      : store.getIsPlayingSnapshot();
-  },
-
   setVolume(volume: number): void {
     if (!isFiniteNumber(volume)) {
       console.warn("[expo-track-player] Invalid volume value:", volume);
       return;
     }
+    const previousVolume = store.getVolumeSnapshot();
     const clamped = clamp(volume, 0, 1);
     ExpoTrackPlayerModule.setVolume(clamped);
     store.updateVolume(clamped);
+    if (previousVolume !== clamped) {
+      emit(Event.VolumeChanged, { previousVolume, currentVolume: clamped });
+    }
   },
 
   setPlaybackSpeed(rate: number): void {
@@ -424,9 +480,13 @@ export const TrackPlayer = {
       console.warn("[expo-track-player] Invalid playback speed:", rate);
       return;
     }
+    const previousSpeed = store.getPlaybackSpeedSnapshot();
     const clamped = clamp(rate, 0.1, 2.0);
     ExpoTrackPlayerModule.setPlaybackSpeed(clamped);
     store.updatePlaybackSpeed(clamped);
+    if (previousSpeed !== clamped) {
+      emit(Event.PlaybackSpeedChanged, { previousSpeed, currentSpeed: clamped });
+    }
   },
 
   setRepeatMode(mode: RepeatMode): void {
@@ -556,6 +616,112 @@ export const TrackPlayer = {
   },
 
   clearQueue: (): void => ExpoTrackPlayerModule.clearQueue(),
+
+  getSnapshot(): PlaybackSnapshot {
+    const queue = store.getQueueSnapshot().map((track) => ({ ...track }));
+    const shuffleMode = store.getShuffleModeSnapshot();
+    const rawOrder = store.getPlaybackOrderSnapshot();
+    const playbackOrder =
+      queue.length === 0
+        ? []
+        : shuffleMode && rawOrder.length === queue.length
+          ? [...rawOrder]
+          : queue.map((_, i) => i);
+    const rawIndex = store.getNowPlayingSnapshot();
+    const currentIndex = rawIndex >= 0 && rawIndex < queue.length ? rawIndex : -1;
+    const rawPos = store.getProgressSnapshot().position;
+    const currentTime = isFiniteNumber(rawPos) && rawPos >= 0 ? rawPos : 0;
+
+    return {
+      version: 1,
+      queue,
+      playbackOrder,
+      currentIndex,
+      currentTime,
+      repeatMode: store.getRepeatModeSnapshot(),
+      shuffleMode,
+      playbackSpeed: store.getPlaybackSpeedSnapshot(),
+      volume: store.getVolumeSnapshot(),
+      savedAt: Date.now(),
+    };
+  },
+
+  restoreSnapshot(snapshot?: Partial<PlaybackSnapshot> | null): void {
+    if (!snapshot || typeof snapshot !== "object" || Array.isArray(snapshot)) {
+      return;
+    }
+    if (snapshot.version !== undefined && snapshot.version !== 1) {
+      console.warn("[expo-track-player] Unsupported snapshot version:", snapshot.version);
+      return;
+    }
+
+    if (isFiniteNumber(snapshot.volume)) {
+      this.setVolume(snapshot.volume);
+    }
+    if (isFiniteNumber(snapshot.playbackSpeed)) {
+      this.setPlaybackSpeed(snapshot.playbackSpeed);
+    }
+    if (typeof snapshot.repeatMode === "string" && VALID_REPEAT_MODES.has(snapshot.repeatMode)) {
+      this.setRepeatMode(snapshot.repeatMode);
+    }
+
+    if (Array.isArray(snapshot.queue)) {
+      const validQueue = resolveSources(snapshot.queue.filter(isTrackLike));
+      if (validQueue.length === 0) {
+        this.setQueue([]);
+        if (typeof snapshot.shuffleMode === "boolean") {
+          this.setShuffleMode(snapshot.shuffleMode);
+        }
+        return;
+      }
+
+      const queueIntact = validQueue.length === snapshot.queue.length;
+      const startIndex =
+        queueIntact && isNonNegInt(snapshot.currentIndex) ? snapshot.currentIndex : undefined;
+      this.setQueue(
+        validQueue,
+        startIndex !== undefined ? { startIndex, startPlaying: false } : { startPlaying: false },
+      );
+
+      if (snapshot.shuffleMode === true) {
+        if (queueIntact && isValidPermutation(snapshot.playbackOrder, validQueue.length)) {
+          // Validate against validQueue.length rather than stale store.queue length.
+          ExpoTrackPlayerModule.reshuffle([...snapshot.playbackOrder]);
+        } else {
+          this.setShuffleMode(true);
+        }
+      } else if (snapshot.shuffleMode === false) {
+        this.setShuffleMode(false);
+      }
+
+      if (
+        isFiniteNumber(snapshot.currentTime) &&
+        snapshot.currentTime > 0 &&
+        snapshot.currentIndex !== -1
+      ) {
+        this.seekTo(snapshot.currentTime);
+      }
+      return;
+    }
+
+    const currentLength = store.getQueueSnapshot().length;
+    if (typeof snapshot.shuffleMode === "boolean") {
+      this.setShuffleMode(snapshot.shuffleMode);
+    }
+    if (currentLength > 0 && isValidPermutation(snapshot.playbackOrder, currentLength)) {
+      ExpoTrackPlayerModule.reshuffle([...snapshot.playbackOrder]);
+    }
+    if (
+      currentLength > 0 &&
+      isNonNegInt(snapshot.currentIndex) &&
+      snapshot.currentIndex < currentLength
+    ) {
+      this.skipTo(snapshot.currentIndex);
+    }
+    if (currentLength > 0 && isFiniteNumber(snapshot.currentTime) && snapshot.currentTime > 0) {
+      this.seekTo(snapshot.currentTime);
+    }
+  },
 
   updateMetadata(metadata: AudioMetadata): void {
     if (metadata && typeof metadata === "object") {

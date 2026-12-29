@@ -311,7 +311,7 @@ describe("WebTrackPlayer & Web Helpers Comprehensive Tests", () => {
     activeAudio().dispatch("playing");
     activeAudio().ended = false;
     activeAudio().dispatch("pause");
-    expect(player.isPlaying()).toBe(false);
+    expect(playingEvents[playingEvents.length - 1]).toBe(false);
 
     // Replacing active track while paused loads new URI without calling play()
     MockAudio.instances.forEach((inst) => inst.play.mockClear());
@@ -327,9 +327,8 @@ describe("WebTrackPlayer & Web Helpers Comprehensive Tests", () => {
 
     // Replacing all remaining tracks with [] stops playback, emits idle, and empties queue
     activeAudio().dispatch("playing");
-    expect(player.isPlaying()).toBe(true);
+    expect(playingEvents[playingEvents.length - 1]).toBe(true);
     player.replaceTracks(0, 1, []);
-    expect(player.isPlaying()).toBe(false);
     expect(playingEvents[playingEvents.length - 1]).toBe(false);
     expect(states[states.length - 1]).toBe(PlaybackState.Idle);
     expect(queueEvents[queueEvents.length - 1]).toEqual({
@@ -344,7 +343,7 @@ describe("WebTrackPlayer & Web Helpers Comprehensive Tests", () => {
     player.skipTo(0);
     activeAudio().dispatch("playing");
     player.clearQueue();
-    expect(player.isPlaying()).toBe(false);
+    expect(playingEvents[playingEvents.length - 1]).toBe(false);
     expect(states[states.length - 1]).toBe(PlaybackState.Idle);
     expect(queueEvents[queueEvents.length - 1]).toEqual({
       reason: "clear",
@@ -357,7 +356,7 @@ describe("WebTrackPlayer & Web Helpers Comprehensive Tests", () => {
     player.skipTo(0);
     activeAudio().dispatch("playing");
     player.setQueue([]);
-    expect(player.isPlaying()).toBe(false);
+    expect(playingEvents[playingEvents.length - 1]).toBe(false);
     expect(states[states.length - 1]).toBe(PlaybackState.Idle);
     expect(queueEvents[queueEvents.length - 1]).toEqual({
       reason: "clear",
@@ -800,7 +799,7 @@ describe("WebTrackPlayer & Web Helpers Comprehensive Tests", () => {
     });
 
     await player.setup({ updateMetadataFromIcy: true });
-    expect(player.isPlaying()).toBe(false);
+    expect(playingEvents).toEqual([]);
 
     // Empty queue guards
     player.next();
@@ -827,7 +826,7 @@ describe("WebTrackPlayer & Web Helpers Comprehensive Tests", () => {
     audio.dispatch("waiting");
     audio.dispatch("canplay");
     audio.dispatch("playing");
-    expect(player.isPlaying()).toBe(true);
+    expect(playingEvents[playingEvents.length - 1]).toBe(true);
     audio.currentTime = 2;
     audio.dispatch("timeupdate");
     expect(progressEvents[progressEvents.length - 1]).toEqual({
@@ -839,7 +838,7 @@ describe("WebTrackPlayer & Web Helpers Comprehensive Tests", () => {
     // pause with queue present -> Ready
     audio.ended = false;
     audio.dispatch("pause");
-    expect(player.isPlaying()).toBe(false);
+    expect(playingEvents[playingEvents.length - 1]).toBe(false);
     expect(states[states.length - 1].state).toBe(PlaybackState.Ready);
 
     // previous() <= 3s at index 0 with RepeatMode.None seeks to 0

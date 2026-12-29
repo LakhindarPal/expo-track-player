@@ -29,7 +29,6 @@ jest.mock("../ExpoTrackPlayerModule", () => ({
   previous: jest.fn(),
   seekTo: jest.fn(),
   stop: jest.fn(),
-  isPlaying: jest.fn().mockReturnValue(false),
   setVolume: jest.fn(),
   setRepeatMode: jest.fn(),
   setRemoteControls: jest.fn(),
@@ -72,8 +71,9 @@ describe("TrackPlayer API Detailed Methods & Edge Cases Unit Tests", () => {
     consoleWarnSpy.mockRestore();
   });
 
-  test("does not expose setAutoplayTrack publicly on TrackPlayer", () => {
+  test("does not expose internal bridge methods or isPlaying publicly on TrackPlayer", () => {
     expect("setAutoplayTrack" in TrackPlayer).toBe(false);
+    expect("isPlaying" in TrackPlayer).toBe(false);
   });
 
   test("setup() initializes native module once and skips duplicate setup calls", async () => {
@@ -108,7 +108,7 @@ describe("TrackPlayer API Detailed Methods & Edge Cases Unit Tests", () => {
     await expect(TrackPlayer.setup({})).rejects.toThrow("Native setup failed");
   });
 
-  test("play(), pause(), next(), previous(), isPlaying() invoke native methods", () => {
+  test("play(), pause(), next(), previous() invoke native methods", () => {
     TrackPlayer.play();
     expect(ExpoTrackPlayerModule.play).toHaveBeenCalled();
 
@@ -120,9 +120,6 @@ describe("TrackPlayer API Detailed Methods & Edge Cases Unit Tests", () => {
 
     TrackPlayer.previous();
     expect(ExpoTrackPlayerModule.previous).toHaveBeenCalled();
-
-    (ExpoTrackPlayerModule.isPlaying as jest.Mock).mockReturnValueOnce(true);
-    expect(TrackPlayer.isPlaying()).toBe(true);
   });
 
   test("seekTo() handles valid numbers and warns on non-finite/invalid input", () => {
@@ -370,13 +367,6 @@ describe("TrackPlayer API Detailed Methods & Edge Cases Unit Tests", () => {
     );
     expect(ExpoTrackPlayerModule.clearSleepTimer).toHaveBeenCalled();
 
-    // isPlaying fallback when native lacks isPlaying
-    const origIsPlaying = ExpoTrackPlayerModule.isPlaying;
-    (ExpoTrackPlayerModule as { isPlaying?: unknown }).isPlaying = undefined;
-    store.updateIsPlaying(true);
-    expect(TrackPlayer.isPlaying()).toBe(true);
-    (ExpoTrackPlayerModule as { isPlaying?: unknown }).isPlaying = origIsPlaying;
-
     // Unsupported event name warns and returns safe remover
     const unsupportedSub = TrackPlayer.addEventListener("not-an-event" as Event, () => {});
     expect(consoleWarnSpy).toHaveBeenCalledWith(
@@ -583,5 +573,210 @@ describe("TrackPlayer API Detailed Methods & Edge Cases Unit Tests", () => {
     expect(ExpoTrackPlayerModule.setQueue).toHaveBeenLastCalledWith(tracks, {
       startPlaying: false,
     });
+  });
+
+  test("getSnapshot returns a clean, detached PlaybackSnapshot including volume and without ICY overlay", () => {
+    const empty = TrackPlayer.getSnapshot();
+    expect(empty).toMatchObject({
+      version: 1,
+      queue: [],
+      playbackOrder: [],
+      currentIndex: -1,
+      currentTime: 0,
+      repeatMode: RepeatMode.None,
+      shuffleMode: false,
+      playbackSpeed: 1,
+      volume: 1,
+    });
+    expect(typeof empty.savedAt).toBe("number");
+
+    const tracks = [
+      { id: "1", uri: "https://example.com/1.mp3", title: "Original 1" },
+      { id: "2", uri: "https://example.com/2.mp3", title: "Original 2" },
+    ];
+    store.updateQueue(tracks, [1, 0], 1);
+    store.updateActiveMetadata({ title: "ICY Title" });
+    store.updateProgress(42.5, 60, 180);
+    store.updateRepeatMode(RepeatMode.Autoplay);
+    store.updateShuffleMode(true);
+    store.updatePlaybackSpeed(1.25);
+    store.updateVolume(0.6);
+
+    const snap = TrackPlayer.getSnapshot();
+    expect(snap).toMatchObject({
+      version: 1,
+      queue: tracks,
+      playbackOrder: [1, 0],
+      currentIndex: 1,
+      currentTime: 42.5,
+      repeatMode: RepeatMode.Autoplay,
+      shuffleMode: true,
+      playbackSpeed: 1.25,
+      volume: 0.6,
+    });
+    // ICY overlay must not leak into snapshot queue
+    expect(snap.queue[1].title).toBe("Original 2");
+
+    // Mutating returned snapshot must not affect internal store
+    snap.queue[0].title = "Mutated";
+    snap.playbackOrder.push(99);
+    expect(store.getQueueSnapshot()[0].title).toBe("Original 1");
+    expect(store.getPlaybackOrderSnapshot()).toEqual([1, 0]);
+
+    // When shuffle is off or stored order length mismatches, normalize to sequential [0..n-1]
+    store.updateShuffleMode(false);
+    expect(TrackPlayer.getSnapshot().playbackOrder).toEqual([0, 1]);
+
+    // Out-of-bounds currentIndex normalizes to -1
+    store.updateNowPlaying(99);
+    expect(TrackPlayer.getSnapshot().currentIndex).toBe(-1);
+  });
+
+  test("restoreSnapshot restores full valid snapshot paused and bypasses stale store queue length", () => {
+    const tracks = [
+      { id: "1", uri: "https://example.com/1.mp3", title: "One" },
+      { id: "2", uri: "https://example.com/2.mp3", title: "Two" },
+      { id: "3", uri: "https://example.com/3.mp3", title: "Three" },
+    ];
+    TrackPlayer.restoreSnapshot({
+      version: 1,
+      queue: tracks,
+      playbackOrder: [2, 0, 1],
+      currentIndex: 2,
+      currentTime: 35.5,
+      repeatMode: RepeatMode.Autoplay,
+      shuffleMode: true,
+      playbackSpeed: 1.5,
+      volume: 0.4,
+      savedAt: Date.now(),
+    });
+
+    expect(ExpoTrackPlayerModule.setVolume).toHaveBeenCalledWith(0.4);
+    expect(ExpoTrackPlayerModule.setPlaybackSpeed).toHaveBeenCalledWith(1.5);
+    expect(ExpoTrackPlayerModule.setRepeatMode).toHaveBeenCalledWith(RepeatMode.Autoplay);
+    expect(ExpoTrackPlayerModule.setQueue).toHaveBeenCalledWith(tracks, {
+      startIndex: 2,
+      startPlaying: false,
+    });
+    expect(ExpoTrackPlayerModule.reshuffle).toHaveBeenCalledWith([2, 0, 1]);
+    expect(ExpoTrackPlayerModule.setShuffleMode).not.toHaveBeenCalled();
+    expect(ExpoTrackPlayerModule.seekTo).toHaveBeenCalledWith(35.5);
+    expect(ExpoTrackPlayerModule.play).not.toHaveBeenCalled();
+  });
+
+  test("restoreSnapshot handles non-objects, unsupported version, partial, broken, and empty snapshots safely", () => {
+    // Non-objects & unsupported version are safe no-ops
+    TrackPlayer.restoreSnapshot(null);
+    TrackPlayer.restoreSnapshot(undefined);
+    TrackPlayer.restoreSnapshot("bad" as never);
+    TrackPlayer.restoreSnapshot([] as never);
+    TrackPlayer.restoreSnapshot(42 as never);
+    expect(ExpoTrackPlayerModule.setQueue).not.toHaveBeenCalled();
+
+    TrackPlayer.restoreSnapshot({ version: 2 as never, volume: 0.2 });
+    expect(consoleWarnSpy).toHaveBeenCalledWith(
+      "[expo-track-player] Unsupported snapshot version:",
+      2,
+    );
+    expect(ExpoTrackPlayerModule.setVolume).not.toHaveBeenCalled();
+
+    // Partial settings-only snapshot touches only provided valid fields
+    TrackPlayer.restoreSnapshot({
+      volume: 2.0,
+      playbackSpeed: Number.NaN,
+      repeatMode: "invalid" as never,
+    });
+    expect(ExpoTrackPlayerModule.setVolume).toHaveBeenCalledWith(1.0);
+    expect(ExpoTrackPlayerModule.setPlaybackSpeed).not.toHaveBeenCalled();
+    expect(ExpoTrackPlayerModule.setRepeatMode).not.toHaveBeenCalled();
+    expect(ExpoTrackPlayerModule.setQueue).not.toHaveBeenCalled();
+
+    // Broken queue drops invalid items and omits startIndex/playbackOrder to avoid misalignment
+    jest.clearAllMocks();
+    TrackPlayer.restoreSnapshot({
+      queue: [
+        null as never,
+        { id: "ok1", uri: "" }, // lazy URI stays valid
+        { id: "bad", uri: null as never },
+        { id: "ok2", uri: "https://example.com/2.mp3" },
+      ],
+      currentIndex: 3,
+      shuffleMode: true,
+      playbackOrder: [3, 1, 2, 0],
+      currentTime: 10,
+    });
+    expect(ExpoTrackPlayerModule.setQueue).toHaveBeenCalledWith(
+      [
+        { id: "ok1", uri: "" },
+        { id: "ok2", uri: "https://example.com/2.mp3" },
+      ],
+      { startPlaying: false },
+    );
+    expect(ExpoTrackPlayerModule.reshuffle).not.toHaveBeenCalled();
+    expect(ExpoTrackPlayerModule.setShuffleMode).toHaveBeenCalledWith(true);
+    expect(ExpoTrackPlayerModule.seekTo).toHaveBeenCalledWith(10);
+
+    // Invalid permutation while queue is intact falls back to setShuffleMode(true)
+    jest.clearAllMocks();
+    TrackPlayer.restoreSnapshot({
+      queue: [
+        { id: "a", uri: "a.mp3" },
+        { id: "b", uri: "b.mp3" },
+      ],
+      shuffleMode: true,
+      playbackOrder: [0, 0],
+      currentIndex: -1,
+      currentTime: 15,
+    });
+    expect(ExpoTrackPlayerModule.setQueue).toHaveBeenCalledWith(
+      [
+        { id: "a", uri: "a.mp3" },
+        { id: "b", uri: "b.mp3" },
+      ],
+      { startPlaying: false },
+    );
+    expect(ExpoTrackPlayerModule.reshuffle).not.toHaveBeenCalled();
+    expect(ExpoTrackPlayerModule.setShuffleMode).toHaveBeenCalledWith(true);
+    // currentIndex === -1 skips seekTo
+    expect(ExpoTrackPlayerModule.seekTo).not.toHaveBeenCalled();
+
+    // Empty queue clears queue, applies shuffleMode, and skips seekTo
+    jest.clearAllMocks();
+    TrackPlayer.restoreSnapshot({ queue: [], shuffleMode: false, currentTime: 25 });
+    expect(ExpoTrackPlayerModule.setQueue).toHaveBeenCalledWith([]);
+    expect(ExpoTrackPlayerModule.setShuffleMode).toHaveBeenCalledWith(false);
+    expect(ExpoTrackPlayerModule.seekTo).not.toHaveBeenCalled();
+
+    // Non-empty queue with shuffleMode: false explicitly turns shuffle off
+    jest.clearAllMocks();
+    TrackPlayer.restoreSnapshot({
+      queue: [{ id: "s", uri: "s.mp3" }],
+      shuffleMode: false,
+    });
+    expect(ExpoTrackPlayerModule.setQueue).toHaveBeenCalledWith([{ id: "s", uri: "s.mp3" }], {
+      startPlaying: false,
+    });
+    expect(ExpoTrackPlayerModule.setShuffleMode).toHaveBeenCalledWith(false);
+
+    // Partial snapshot without queue operates on existing store queue
+    jest.clearAllMocks();
+    store.updateQueue(
+      [
+        { id: "x", uri: "x.mp3" },
+        { id: "y", uri: "y.mp3" },
+      ],
+      [0, 1],
+      0,
+    );
+    TrackPlayer.restoreSnapshot({
+      shuffleMode: false,
+      playbackOrder: [1, 0],
+      currentIndex: 1,
+      currentTime: 12,
+    });
+    expect(ExpoTrackPlayerModule.setShuffleMode).toHaveBeenCalledWith(false);
+    expect(ExpoTrackPlayerModule.reshuffle).toHaveBeenCalledWith([1, 0]);
+    expect(ExpoTrackPlayerModule.skipTo).toHaveBeenCalledWith(1);
+    expect(ExpoTrackPlayerModule.seekTo).toHaveBeenCalledWith(12);
   });
 });

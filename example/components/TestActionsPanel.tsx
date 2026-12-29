@@ -1,5 +1,5 @@
 import { Button, Collapsible, Column, Row, Spacer, Text } from "@expo/ui";
-import { Track, TrackPlayer } from "expo-track-player";
+import { PlaybackSnapshot, Track, TrackPlayer } from "expo-track-player";
 import { useState } from "react";
 
 interface TestActionsPanelProps {
@@ -16,6 +16,7 @@ export function TestActionsPanel({
   onLog,
 }: TestActionsPanelProps) {
   const [isOpen, setIsOpen] = useState(true);
+  const [savedSnapshot, setSavedSnapshot] = useState<PlaybackSnapshot | null>(null);
 
   const playTestTrack = (track: Track, logMessage: string) => {
     TrackPlayer.addTrack(track);
@@ -184,6 +185,45 @@ export function TestActionsPanel({
                 onPress={() => TrackPlayer.replaceTracks(1, 3, remoteTracks)}
               >
                 <Text textStyle={{ fontSize: 11 }}>Replace 1–3</Text>
+              </Button>
+              <Spacer />
+              <Button
+                variant="outlined"
+                onPress={() => {
+                  TrackPlayer.setQueue(remoteTracks, { startIndex: 2, startPlaying: true });
+                  onLog("setQueue with startIndex=2, startPlaying=true");
+                }}
+              >
+                <Text textStyle={{ fontSize: 11 }}>Queue @ 2</Text>
+              </Button>
+            </Row>
+          </Column>
+
+          <Column spacing={8}>
+            <Text textStyle={{ fontSize: 12, fontWeight: "600", color: "#64748B" }}>Snapshot</Text>
+            <Row spacing={8} alignment="center">
+              <Button
+                variant="outlined"
+                onPress={() => {
+                  const snap = TrackPlayer.getSnapshot();
+                  setSavedSnapshot(snap);
+                  onLog(
+                    `Saved snapshot (${snap.queue.length} tracks, idx=${snap.currentIndex}, t=${snap.currentTime.toFixed(1)}s, ${snap.repeatMode}, shuffle=${snap.shuffleMode}, ${snap.playbackSpeed.toFixed(2)}x, vol=${Math.round(snap.volume * 100)}%)`,
+                  );
+                }}
+              >
+                <Text textStyle={{ fontSize: 11 }}>Save Snap</Text>
+              </Button>
+              <Spacer />
+              <Button
+                variant="outlined"
+                disabled={!savedSnapshot}
+                onPress={() => {
+                  TrackPlayer.restoreSnapshot(savedSnapshot);
+                  onLog("Restored snapshot (paused)");
+                }}
+              >
+                <Text textStyle={{ fontSize: 11 }}>Restore Snap</Text>
               </Button>
             </Row>
           </Column>

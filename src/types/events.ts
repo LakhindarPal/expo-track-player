@@ -28,6 +28,10 @@ export const Event = {
   PlaybackError: "playback-error",
   QueueChanged: "queue-changed",
   MetadataChanged: "metadata-changed",
+  RepeatModeChanged: "repeat-mode-changed",
+  ShuffleModeChanged: "shuffle-mode-changed",
+  PlaybackSpeedChanged: "playback-speed-changed",
+  VolumeChanged: "volume-changed",
   IcyMetadataReceived: "icy-metadata-received",
   SleepTimerTriggered: "sleep-timer-triggered",
   AutoplayTrackRequested: "autoplay-track-requested",
@@ -154,7 +158,6 @@ export interface NativeAudioModule extends NativeModule<
   previous(): void;
   seekTo(seconds: number): void;
   skipTo(index: number): void;
-  isPlaying(): boolean;
 
   addTracks(sources: Track[]): void;
   addTrack(source: Track): void;

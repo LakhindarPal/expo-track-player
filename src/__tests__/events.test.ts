@@ -37,7 +37,6 @@ jest.mock("../ExpoTrackPlayerModule", () => ({
   previous: jest.fn(),
   seekTo: jest.fn(),
   stop: jest.fn(),
-  isPlaying: jest.fn().mockReturnValue(false),
   setVolume: jest.fn(),
   setRepeatMode: jest.fn(),
   setRemoteControls: jest.fn(),
@@ -119,7 +118,19 @@ describe("Events & Native Subscriptions Unit Tests", () => {
     subError.remove();
   });
 
-  test("updates progress, volume, playbackSpeed, shuffle, and repeat in store", () => {
+  test("updates progress, volume, playbackSpeed, shuffle, and repeat in store and emits dedicated events", () => {
+    const volumeListener = jest.fn();
+    const speedListener = jest.fn();
+    const shuffleListener = jest.fn();
+    const repeatListener = jest.fn();
+
+    const subs = [
+      TrackPlayer.addEventListener(Event.VolumeChanged, volumeListener),
+      TrackPlayer.addEventListener(Event.PlaybackSpeedChanged, speedListener),
+      TrackPlayer.addEventListener(Event.ShuffleModeChanged, shuffleListener),
+      TrackPlayer.addEventListener(Event.RepeatModeChanged, repeatListener),
+    ];
+
     emitNativeEvent(INTERNAL_PROGRESS_UPDATE, {
       position: 15,
       duration: 120,
@@ -129,9 +140,11 @@ describe("Events & Native Subscriptions Unit Tests", () => {
 
     emitNativeEvent(INTERNAL_VOLUME_CHANGED, { volume: 0.4 });
     expect(store.getVolumeSnapshot()).toBe(0.4);
+    expect(volumeListener).toHaveBeenLastCalledWith({ previousVolume: 1.0, currentVolume: 0.4 });
 
     emitNativeEvent(INTERNAL_PLAYBACK_SPEED_CHANGED, { speed: 1.5 });
     expect(store.getPlaybackSpeedSnapshot()).toBe(1.5);
+    expect(speedListener).toHaveBeenLastCalledWith({ previousSpeed: 1.0, currentSpeed: 1.5 });
 
     emitNativeEvent(INTERNAL_SHUFFLE_MODE_CHANGED, {
       isShuffleEnabled: true,
@@ -139,9 +152,39 @@ describe("Events & Native Subscriptions Unit Tests", () => {
     });
     expect(store.getShuffleModeSnapshot()).toBe(true);
     expect(store.getPlaybackOrderSnapshot()).toEqual([1, 0]);
+    expect(shuffleListener).toHaveBeenLastCalledWith({
+      previousEnabled: false,
+      currentEnabled: true,
+    });
+
+    // Redundant shuffle event (e.g. reshuffle while already shuffled) does not re-emit
+    emitNativeEvent(INTERNAL_SHUFFLE_MODE_CHANGED, {
+      isShuffleEnabled: true,
+      playbackOrder: [0, 1],
+    });
+    expect(shuffleListener).toHaveBeenCalledTimes(1);
 
     emitNativeEvent(INTERNAL_REPEAT_MODE_CHANGED, { repeatMode: RepeatMode.Autoplay });
     expect(store.getRepeatModeSnapshot()).toBe(RepeatMode.Autoplay);
+    expect(repeatListener).toHaveBeenLastCalledWith({
+      previousMode: RepeatMode.None,
+      currentMode: RepeatMode.Autoplay,
+    });
+
+    // Calling setVolume / setPlaybackSpeed emits once; native echo with same value is deduped
+    TrackPlayer.setVolume(0.8);
+    expect(volumeListener).toHaveBeenCalledTimes(2);
+    expect(volumeListener).toHaveBeenLastCalledWith({ previousVolume: 0.4, currentVolume: 0.8 });
+    emitNativeEvent(INTERNAL_VOLUME_CHANGED, { volume: 0.8 });
+    expect(volumeListener).toHaveBeenCalledTimes(2);
+
+    TrackPlayer.setPlaybackSpeed(0.75);
+    expect(speedListener).toHaveBeenCalledTimes(2);
+    expect(speedListener).toHaveBeenLastCalledWith({ previousSpeed: 1.5, currentSpeed: 0.75 });
+    emitNativeEvent(INTERNAL_PLAYBACK_SPEED_CHANGED, { speed: 0.75 });
+    expect(speedListener).toHaveBeenCalledTimes(2);
+
+    subs.forEach((s) => s.remove());
   });
 
   test("dispatches AutoplayTrackRequested with single-use request-scoped setAutoplayTrack", () => {

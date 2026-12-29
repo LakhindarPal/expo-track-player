@@ -262,4 +262,29 @@ class AutoplayManagerTest {
         manager.onTrackOrOrderChanged(player, 1, track("last"), true, LoopMode.NONE)
         assertEquals(AutoplayManager.State.INACTIVE, manager.state)
     }
+
+    @Test
+    fun progressGuardsAndTransitionNoOp_behaveSafely() {
+        assertFalse(manager.isStagedItem(-1))
+        assertFalse(manager.isStagedItem(0))
+
+        // Transition when nothing is staged is a safe no-op
+        manager.onStagedItemTransitioned()
+        assertTrue(promoted.isEmpty())
+
+        val reqId = requestAutoplay()
+        manager.setAutoplayTrack(reqId, track("rec"), player)
+
+        // Not playing or non-positive duration must not stage
+        manager.onProgress(
+            positionMs = 9_500L,
+            durationMs = 10_000L,
+            isPlaying = false,
+            player = player,
+        )
+        assertEquals(AutoplayManager.State.PRELOADING, manager.state)
+
+        manager.onProgress(positionMs = 9_500L, durationMs = 0L, isPlaying = true, player = player)
+        assertEquals(AutoplayManager.State.PRELOADING, manager.state)
+    }
 }

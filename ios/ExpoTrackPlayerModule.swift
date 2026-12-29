@@ -106,10 +106,6 @@ public class ExpoTrackPlayerModule: Module {
       DispatchQueue.main.async { self.singletonPlaylist?.previous() }
     }
 
-    Function("isPlaying") { () -> Bool in
-      self.singletonPlaylist?.isPlayingSnapshot ?? false
-    }
-
     Function("skipTo") { (index: Int) in
       DispatchQueue.main.async { self.singletonPlaylist?.skipTo(index: index) }
     }

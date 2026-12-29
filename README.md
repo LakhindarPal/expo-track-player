@@ -141,7 +141,6 @@ export function MiniPlayer() {
 | `previous()`      | Skips to the previous track (or restarts if past 3 seconds).  |
 | `seekTo(seconds)` | Seeks to a position in the current track.                     |
 | `skipTo(index)`   | Skips to a queue item by canonical queue index.               |
-| `isPlaying()`     | Returns whether audio is currently producing output.          |
 
 ### Queue
 
@@ -172,12 +171,14 @@ export function MiniPlayer() {
 
 ### Utilities
 
-| Method                     | Description                                          |
-| -------------------------- | ---------------------------------------------------- |
-| `updateMetadata(metadata)` | Updates lock screen and notification metadata.       |
-| `setBrowseTree(tree)`      | Sets the Android Auto / CarPlay media browse tree.   |
-| `setSleepTimer(seconds)`   | Starts a sleep timer that pauses playback on expiry. |
-| `clearSleepTimer()`        | Cancels the active sleep timer.                      |
+| Method                       | Description                                                                |
+| ---------------------------- | -------------------------------------------------------------------------- |
+| `getSnapshot()`              | Returns a serializable `PlaybackSnapshot` (without ICY overlay).           |
+| `restoreSnapshot(snapshot?)` | Best-effort restores a full or partial `PlaybackSnapshot` (always paused). |
+| `updateMetadata(metadata)`   | Updates lock screen and notification metadata.                             |
+| `setBrowseTree(tree)`        | Sets the Android Auto / CarPlay media browse tree.                         |
+| `setSleepTimer(seconds)`     | Starts a sleep timer that pauses playback on expiry.                       |
+| `clearSleepTimer()`          | Cancels the active sleep timer.                                            |
 
 ## Events
 
@@ -198,6 +199,10 @@ subscription.remove();
 | `PlaybackError`          | Emitted when playback fails due to an error.                                                       | `PlaybackErrorEvent`          |
 | `QueueChanged`           | Emitted whenever the logical queue or playback order changes.                                      | `QueueChangedEvent`           |
 | `MetadataChanged`        | Emitted after the current track's runtime metadata is updated.                                     | `MetadataChangedEvent`        |
+| `RepeatModeChanged`      | Emitted when the repeat mode changes.                                                              | `RepeatModeChangedEvent`      |
+| `ShuffleModeChanged`     | Emitted when shuffle mode is toggled (`playbackOrder` stays out).                                  | `ShuffleModeChangedEvent`     |
+| `PlaybackSpeedChanged`   | Emitted when playback speed changes.                                                               | `PlaybackSpeedChangedEvent`   |
+| `VolumeChanged`          | Emitted when playback volume changes.                                                              | `VolumeChangedEvent`          |
 | `IcyMetadataReceived`    | Emitted when ICY stream timed metadata is received from a stream.                                  | `IcyMetadataEvent`            |
 | `AutoplayTrackRequested` | Emitted on the last track in playback order when `RepeatMode.Autoplay` is active.                  | `AutoplayTrackRequestedEvent` |
 | `TrackSourceRequested`   | Emitted only when a track URI is missing, expiring, or fails with HTTP 401/403/410 (or Web error). | `TrackSourceRequestedEvent`   |
@@ -377,6 +382,19 @@ interface NowPlaying {
   index: number;
   track: Track | null;
 }
+
+interface PlaybackSnapshot {
+  version: 1;
+  queue: Track[];
+  playbackOrder: number[];
+  currentIndex: number;
+  currentTime: number;
+  repeatMode: RepeatMode;
+  shuffleMode: boolean;
+  playbackSpeed: number;
+  volume: number;
+  savedAt: number;
+}
 ```
 
 ## Enums
@@ -395,7 +413,7 @@ export const PlaybackState = {
 export type PlaybackState = (typeof PlaybackState)[keyof typeof PlaybackState];
 ```
 
-`Buffering` covers both initial load and mid-playback rebuffering. Use `TrackPlayer.isPlaying()` or `useIsPlaying()` to check whether audio is currently producing output.
+`Buffering` covers both initial load and mid-playback rebuffering. Use `useIsPlaying()` or `Event.IsPlayingChanged` to check whether audio is currently producing output.
 
 ### RepeatMode
 
@@ -421,6 +439,10 @@ export const Event = {
   PlaybackError: "playback-error",
   QueueChanged: "queue-changed",
   MetadataChanged: "metadata-changed",
+  RepeatModeChanged: "repeat-mode-changed",
+  ShuffleModeChanged: "shuffle-mode-changed",
+  PlaybackSpeedChanged: "playback-speed-changed",
+  VolumeChanged: "volume-changed",
   IcyMetadataReceived: "icy-metadata-received",
   SleepTimerTriggered: "sleep-timer-triggered",
   AutoplayTrackRequested: "autoplay-track-requested",
@@ -550,6 +572,26 @@ interface TrackSourceRequestedEvent {
 
 interface MetadataChangedEvent {
   metadata: AudioMetadata;
+}
+
+interface RepeatModeChangedEvent {
+  previousMode: RepeatMode;
+  currentMode: RepeatMode;
+}
+
+interface ShuffleModeChangedEvent {
+  previousEnabled: boolean;
+  currentEnabled: boolean;
+}
+
+interface PlaybackSpeedChangedEvent {
+  previousSpeed: number;
+  currentSpeed: number;
+}
+
+interface VolumeChangedEvent {
+  previousVolume: number;
+  currentVolume: number;
 }
 
 interface RemoteSeekEvent {
