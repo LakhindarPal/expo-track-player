@@ -139,6 +139,7 @@ Use `useIsPlaying()` / `TrackPlayer.isPlaying()` to know whether audio is actual
 - `removeTracks(from, to)` and `replaceTracks(from, to, tracks)` use **half-open** ranges `[from, to)` (`to` is exclusive).
 - `moveTrack(from, to)` is a no-op when `from === to`.
 - `reshuffle(order?)` accepts a custom `order` only if it is a complete, duplicate-free permutation of `0..queue.length - 1`; otherwise it silently generates a random permutation.
+- `setQueue(tracks, { startIndex?, startPlaying? })` atomically sets the queue, activates `startIndex` (clamped to `[0, tracks.length - 1]`, pinned at `playbackOrder[0]` when shuffled), and optionally starts playback without loading index `0` first.
 - `stop()` immediately resets the JS store (`Idle`, `isPlaying: false`, `index: -1`, empty queue, zeroed progress, cleared sleep timer).
 
 ### Gapless `RepeatMode.Autoplay`

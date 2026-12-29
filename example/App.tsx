@@ -218,8 +218,7 @@ export default function App() {
                         <Row spacing={8} alignment="center">
                           <Button
                             onPress={() => {
-                              TrackPlayer.setQueue(ALBUM_TRACKS[i] ?? []);
-                              TrackPlayer.play();
+                              TrackPlayer.setQueue(ALBUM_TRACKS[i] ?? [], { startPlaying: true });
                               addLog(`Playing Album ${i + 1}`);
                             }}
                           >

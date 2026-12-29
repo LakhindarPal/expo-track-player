@@ -51,6 +51,29 @@ describe("QueueOrder Edge Cases", () => {
     expect(q.currentIndex).toBe(q.playbackOrder[0]);
   });
 
+  test("setQueue supports explicit startIndex with clamping and shuffle pinning", () => {
+    const q = new QueueOrder();
+    q.setQueue(makeTracks("a", "b", "c"), 1);
+    expect(q.currentIndex).toBe(1);
+    expect(q.playbackOrder).toEqual([0, 1, 2]);
+
+    q.setQueue(makeTracks("a", "b", "c"), -5);
+    expect(q.currentIndex).toBe(0);
+
+    q.setQueue(makeTracks("a", "b", "c"), 99);
+    expect(q.currentIndex).toBe(2);
+
+    q.setShuffle(true);
+    q.setQueue(makeTracks("a", "b", "c", "d"), 2);
+    expect(q.currentIndex).toBe(2);
+    expect(q.playbackOrder[0]).toBe(2);
+    expect(new Set(q.playbackOrder)).toEqual(new Set([0, 1, 2, 3]));
+
+    q.setQueue([], 2);
+    expect(q.currentIndex).toBe(-1);
+    expect(q.playbackOrder).toEqual([]);
+  });
+
   test("insertTracks clamps negative and out-of-bounds indices and shifts currentIndex", () => {
     const q = new QueueOrder();
     q.setQueue(makeTracks("a", "b", "c"));

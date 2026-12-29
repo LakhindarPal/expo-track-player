@@ -22,6 +22,7 @@ import expo.modules.trackplayer.models.AudioSource
 import expo.modules.trackplayer.models.LoopMode
 import expo.modules.trackplayer.models.Metadata
 import expo.modules.trackplayer.models.RemoteControlConfig
+import expo.modules.trackplayer.models.SetQueueOptions
 import expo.modules.trackplayer.models.SetupOptions
 import expo.modules.trackplayer.models.TrackSourcePatch
 import expo.modules.trackplayer.service.AudioPlaybackServiceConnection
@@ -594,7 +595,9 @@ class AudioPlaylist(
         }
     }
 
-    fun setQueue(sources: List<AudioSource>) {
+    fun setQueue(sources: List<AudioSource>, options: SetQueueOptions? = null) {
+        val startPlaying = options?.startPlaying == true
+        val explicitStartIndex = options?.startIndex
         withQueueMutation(suppressTransition = true) {
             autoplayManager.cancel(player)
             trackSourceManager.cancel()
@@ -610,20 +613,47 @@ class AudioPlaylist(
             // the new queue.
             player.stop()
             player.clearMediaItems()
-            player.setMediaItems(items, true)
             autoplayManager.bumpQueueVersion()
             if (validSources.isNotEmpty()) {
-                player.prepare()
-                // Media3's setMediaItems(..., resetPosition = true) selects
-                // getFirstWindowIndex(true) when shuffled.
+                val targetIndex = explicitStartIndex?.coerceIn(0, validSources.lastIndex)
+                if (targetIndex != null) {
+                    player.setMediaItems(items, targetIndex, C.TIME_UNSET)
+                    if (player.shuffleModeEnabled) {
+                        val remaining = validSources.indices.filter { it != targetIndex }.shuffled()
+                        player.setShuffleOrder(
+                            ShuffleOrder.DefaultShuffleOrder(
+                                (listOf(targetIndex) + remaining).toIntArray(),
+                                Random().nextLong(),
+                            )
+                        )
+                    }
+                } else {
+                    // Media3's setMediaItems(..., resetPosition = true) selects
+                    // getFirstWindowIndex(true) when shuffled.
+                    player.setMediaItems(items, true)
+                }
                 val startIndex =
-                    player.currentMediaItemIndex.takeIf { it in validSources.indices } ?: 0
+                    targetIndex
+                        ?: player.currentMediaItemIndex.takeIf { it in validSources.indices }
+                        ?: 0
                 previousMediaItemIndex = startIndex
                 previousMediaItemId = validSources[startIndex].id ?: validSources[startIndex].uri
                 emitQueueChanged(reason, currentIndexOverride = startIndex)
                 emitTrackChanged(startIndex, "skipped-to")
+                if (
+                    requestProactiveRefreshIfNeeded(
+                        index = startIndex,
+                        resumePositionMs = 0L,
+                        wasPlaying = startPlaying,
+                    )
+                ) {
+                    return@withQueueMutation
+                }
+                player.playWhenReady = startPlaying
+                player.prepare()
                 evaluateAutoplay()
             } else {
+                player.playWhenReady = false
                 resetActiveTrack()
                 emitQueueChanged("clear", currentIndexOverride = -1)
             }

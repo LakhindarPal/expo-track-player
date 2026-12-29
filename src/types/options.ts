@@ -21,6 +21,13 @@ export interface SetupOptions {
   updateMetadataFromIcy?: boolean;
 }
 
+export interface SetQueueOptions {
+  /** Canonical queue index to make active. Clamped to `[0, tracks.length - 1]`. */
+  startIndex?: number;
+  /** Whether to start playback immediately after setting the queue. Defaults to `false`. */
+  startPlaying?: boolean;
+}
+
 export interface IcyMetadataEvent {
   title?: string;
   artist?: string;

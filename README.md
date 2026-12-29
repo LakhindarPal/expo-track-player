@@ -145,20 +145,20 @@ export function MiniPlayer() {
 
 ### Queue
 
-| Method                            | Description                                                          |
-| --------------------------------- | -------------------------------------------------------------------- |
-| `addTrack(track)`                 | Appends a single track to the queue.                                 |
-| `addTracks(tracks)`               | Appends tracks to the queue.                                         |
-| `insertTrack(index, track)`       | Inserts a single track at the specified index.                       |
-| `insertTracks(index, tracks)`     | Inserts tracks at the specified index.                               |
-| `removeTrack(index)`              | Removes a track from the queue.                                      |
-| `removeTracks(from, to)`          | Removes tracks in half-open range `[from, to)` (`to` is exclusive).  |
-| `moveTrack(fromIndex, toIndex)`   | Moves a track from one index to another in the queue.                |
-| `replaceTrack(index, track)`      | Replaces a queue item preserving its index.                          |
-| `replaceTracks(from, to, tracks)` | Replaces tracks in half-open range `[from, to)` (`to` is exclusive). |
-| `setQueue(tracks)`                | Replaces the current queue.                                          |
-| `clearQueue()`                    | Removes every track from the queue.                                  |
-| `reshuffle(order?)`               | Generates a new playback order (or applies a valid permutation).     |
+| Method                            | Description                                                                        |
+| --------------------------------- | ---------------------------------------------------------------------------------- |
+| `addTrack(track)`                 | Appends a single track to the queue.                                               |
+| `addTracks(tracks)`               | Appends tracks to the queue.                                                       |
+| `insertTrack(index, track)`       | Inserts a single track at the specified index.                                     |
+| `insertTracks(index, tracks)`     | Inserts tracks at the specified index.                                             |
+| `removeTrack(index)`              | Removes a track from the queue.                                                    |
+| `removeTracks(from, to)`          | Removes tracks in half-open range `[from, to)` (`to` is exclusive).                |
+| `moveTrack(fromIndex, toIndex)`   | Moves a track from one index to another in the queue.                              |
+| `replaceTrack(index, track)`      | Replaces a queue item preserving its index.                                        |
+| `replaceTracks(from, to, tracks)` | Replaces tracks in half-open range `[from, to)` (`to` is exclusive).               |
+| `setQueue(tracks, options?)`      | Replaces the current queue (optionally starting at `startIndex` / `startPlaying`). |
+| `clearQueue()`                    | Removes every track from the queue.                                                |
+| `reshuffle(order?)`               | Generates a new playback order (or applies a valid permutation).                   |
 
 ### Player Settings
 
@@ -301,6 +301,13 @@ interface SetupOptions {
   pauseOnDisconnect?: boolean;
   audioMixing?: "exclusive" | "mix";
   updateMetadataFromIcy?: boolean;
+}
+
+interface SetQueueOptions {
+  /** Canonical queue index to make active. Clamped to `[0, tracks.length - 1]`. */
+  startIndex?: number;
+  /** Whether to start playback immediately after setting the queue. Defaults to `false`. */
+  startPlaying?: boolean;
 }
 ```
 

@@ -61,6 +61,12 @@ class SetupOptions(
 ) : Record
 
 @OptimizedRecord
+class SetQueueOptions(
+    @Field val startIndex: Int? = null,
+    @Field val startPlaying: Boolean = false,
+) : Record
+
+@OptimizedRecord
 class IcyMetadataRecord(
     @Field val title: String? = null,
     @Field val artist: String? = null,

@@ -178,4 +178,28 @@ struct QueueManagerTests {
     q.reshuffle(order: [2, 0, 1])
     #expect(q.playbackOrder == [2, 0, 1])
   }
+
+  @Test("setQueue supports explicit startIndex with clamping and shuffle pinning")
+  func setQueueStartIndex() {
+    let q = QueueManager()
+    q.setQueue(makeSources(["a", "b", "c"]), startIndex: 1)
+    #expect(q.currentTrackIndex == 1)
+    #expect(q.playbackOrder == [0, 1, 2])
+
+    q.setQueue(makeSources(["a", "b", "c"]), startIndex: -5)
+    #expect(q.currentTrackIndex == 0)
+
+    q.setQueue(makeSources(["a", "b", "c"]), startIndex: 99)
+    #expect(q.currentTrackIndex == 2)
+
+    q.setShuffle(enabled: true)
+    q.setQueue(makeSources(["a", "b", "c", "d"]), startIndex: 2)
+    #expect(q.currentTrackIndex == 2)
+    #expect(q.playbackOrder.first == 2)
+    #expect(Set(q.playbackOrder) == Set([0, 1, 2, 3]))
+
+    q.setQueue([], startIndex: 2)
+    #expect(q.currentTrackIndex == -1)
+    #expect(q.playbackOrder.isEmpty)
+  }
 }

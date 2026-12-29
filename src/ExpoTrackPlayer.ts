@@ -30,6 +30,7 @@ import type {
   RemoteControlConfig,
   RemoteForwardEvent,
   RemoteSeekEvent,
+  SetQueueOptions,
   SetupOptions,
   Track,
   TrackChangedEvent,
@@ -531,12 +532,27 @@ export const TrackPlayer = {
     );
   },
 
-  setQueue(tracks: Track[]): void {
+  setQueue(tracks: Track[], options?: SetQueueOptions): void {
     if (!Array.isArray(tracks)) {
       console.warn("[expo-track-player] setQueue expected an array of tracks");
       return;
     }
-    ExpoTrackPlayerModule.setQueue(resolveSources(tracks));
+    const resolved = resolveSources(tracks);
+    if (!options) {
+      ExpoTrackPlayerModule.setQueue(resolved);
+      return;
+    }
+    const sanitized: SetQueueOptions = {
+      startPlaying: Boolean(options.startPlaying),
+    };
+    if (options.startIndex !== undefined) {
+      if (isFiniteNumber(options.startIndex)) {
+        sanitized.startIndex = Math.max(0, Math.floor(options.startIndex));
+      } else {
+        console.warn("[expo-track-player] Invalid startIndex for setQueue:", options.startIndex);
+      }
+    }
+    ExpoTrackPlayerModule.setQueue(resolved, sanitized);
   },
 
   clearQueue: (): void => ExpoTrackPlayerModule.clearQueue(),

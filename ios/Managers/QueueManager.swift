@@ -35,13 +35,27 @@ class QueueManager {
     return cursor == playbackOrder.count - 1
   }
 
-  func setQueue(_ sources: [AudioSource]) {
+  func setQueue(_ sources: [AudioSource], startIndex: Int? = nil) {
     actualQueue = sources
-    playbackOrder = Array(0..<sources.count)
-    if sources.isEmpty {
+    guard !sources.isEmpty else {
+      playbackOrder.removeAll()
       currentTrackIndex = -1
       return
     }
+    if let startIndex {
+      let clamped = max(0, min(startIndex, sources.count - 1))
+      currentTrackIndex = clamped
+      if isShuffleEnabled {
+        var remaining = Array(0..<sources.count)
+        remaining.removeAll { $0 == clamped }
+        remaining.shuffle()
+        playbackOrder = [clamped] + remaining
+      } else {
+        playbackOrder = Array(0..<sources.count)
+      }
+      return
+    }
+    playbackOrder = Array(0..<sources.count)
     if isShuffleEnabled {
       playbackOrder.shuffle()
       currentTrackIndex = playbackOrder[0]

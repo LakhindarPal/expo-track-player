@@ -20,6 +20,7 @@ import expo.modules.trackplayer.models.BrowseNodeRecord
 import expo.modules.trackplayer.models.LoopMode
 import expo.modules.trackplayer.models.Metadata
 import expo.modules.trackplayer.models.RemoteControlConfig
+import expo.modules.trackplayer.models.SetQueueOptions
 import expo.modules.trackplayer.models.SetupOptions
 import expo.modules.trackplayer.models.TrackSourcePatch
 import expo.modules.trackplayer.player.AudioPlaylist
@@ -217,8 +218,8 @@ class ExpoTrackPlayerModule : Module() {
             runOnMain { singletonPlaylist?.reshuffle(order) }
         }
 
-        Function("setQueue") { sources: List<AudioSource> ->
-            runOnMain { singletonPlaylist?.setQueue(sources) }
+        Function("setQueue") { sources: List<AudioSource>, options: SetQueueOptions? ->
+            runOnMain { singletonPlaylist?.setQueue(sources, options) }
         }
 
         Function("clearQueue") {

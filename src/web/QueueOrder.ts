@@ -50,14 +50,25 @@ export class QueueOrder {
     return null;
   }
 
-  setQueue(tracks: Track[]): QueueChangedReason {
+  setQueue(tracks: Track[], startIndex?: number): QueueChangedReason {
     const reason: QueueChangedReason =
       tracks.length === 0 ? "clear" : this.tracks.length === 0 ? "add" : "replace";
     this.tracks = [...tracks];
-    this.currentIndex = tracks.length > 0 ? 0 : -1;
-    this.rebuildOrder();
-    if (tracks.length > 0 && this.isShuffle) {
-      this.currentIndex = this.playbackOrder[0];
+    if (tracks.length === 0) {
+      this.currentIndex = -1;
+      this.playbackOrder = [];
+      this.version++;
+      return reason;
+    }
+    if (typeof startIndex === "number" && Number.isFinite(startIndex)) {
+      this.currentIndex = Math.max(0, Math.min(Math.floor(startIndex), tracks.length - 1));
+      this.rebuildOrder();
+    } else {
+      this.currentIndex = this.isShuffle ? -1 : 0;
+      this.rebuildOrder();
+      if (this.isShuffle) {
+        this.currentIndex = this.playbackOrder[0];
+      }
     }
     this.version++;
     return reason;

@@ -47,7 +47,7 @@ All queue methods below that accept `Track` / `Track[]` automatically resolve lo
 | `replaceTrack`  | `(index: number, track: Track) => void`                         | Replaces a queue item preserving its index.                                                                                                                                   |
 | `replaceTracks` | `(fromIndex: number, toIndex: number, tracks: Track[]) => void` | Replaces tracks in the half-open range `[fromIndex, toIndex)` (`toIndex` is exclusive).                                                                                       |
 | `moveTrack`     | `(fromIndex: number, toIndex: number) => void`                  | Moves a track from one index to another. No-op when `fromIndex === toIndex`.                                                                                                  |
-| `setQueue`      | `(tracks: Track[]) => void`                                     | Replaces the current queue.                                                                                                                                                   |
+| `setQueue`      | `(tracks: Track[], options?: SetQueueOptions) => void`          | Replaces the current queue. Optionally sets `startIndex` (clamped; pinned at `playbackOrder[0]` when shuffled) and `startPlaying` (defaults to `false`).                      |
 | `clearQueue`    | `() => void`                                                    | Removes every track from the queue.                                                                                                                                           |
 | `reshuffle`     | `(order?: number[]) => void`                                    | Generates a new playback order, or applies `order` if it is a complete, duplicate-free permutation of `0..queue.length - 1`. Otherwise silently falls back to random shuffle. |
 
@@ -261,6 +261,13 @@ interface SetupOptions {
   pauseOnDisconnect?: boolean;
   audioMixing?: "exclusive" | "mix";
   updateMetadataFromIcy?: boolean;
+}
+
+interface SetQueueOptions {
+  /** Canonical queue index to make active. Clamped to `[0, tracks.length - 1]`. */
+  startIndex?: number;
+  /** Whether to start playback immediately after setting the queue. Defaults to `false`. */
+  startPlaying?: boolean;
 }
 
 interface RemoteControlConfig {

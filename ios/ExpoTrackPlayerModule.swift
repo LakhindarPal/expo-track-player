@@ -75,9 +75,10 @@ public class ExpoTrackPlayerModule: Module {
           #if os(iOS) && canImport(CarPlay)
           CarPlayManager.shared.onPlaySiblingsRequest = { [weak self] tracks, startIndex in
             guard let playlist = self?.singletonPlaylist else { return }
-            playlist.setQueue(tracks)
-            playlist.skipTo(index: startIndex)
-            playlist.play()
+            var options = SetQueueOptions()
+            options.startIndex = startIndex
+            options.startPlaying = true
+            playlist.setQueue(tracks, options: options)
           }
           #endif
         }
@@ -157,8 +158,8 @@ public class ExpoTrackPlayerModule: Module {
       DispatchQueue.main.async { self.singletonPlaylist?.reshuffle(order: order) }
     }
 
-    Function("setQueue") { (sources: [AudioSource]) in
-      DispatchQueue.main.async { self.singletonPlaylist?.setQueue(sources) }
+    Function("setQueue") { (sources: [AudioSource], options: SetQueueOptions?) in
+      DispatchQueue.main.async { self.singletonPlaylist?.setQueue(sources, options: options) }
     }
 
     Function("clearQueue") {

@@ -28,6 +28,11 @@ struct SetupOptions: Record {
   @Field var updateMetadataFromIcy: Bool = false
 }
 
+struct SetQueueOptions: Record {
+  @Field var startIndex: Int?
+  @Field var startPlaying: Bool = false
+}
+
 struct IcyMetadataRecord: Record {
   @Field var title: String?
   @Field var artist: String?

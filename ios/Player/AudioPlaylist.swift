@@ -431,17 +431,18 @@ class AudioPlaylist: NSObject, LockScreenPlayable {
     evaluateAutoplay()
   }
 
-  func setQueue(_ sources: [AudioSource]) {
+  func setQueue(_ sources: [AudioSource], options: SetQueueOptions? = nil) {
     autoplayManager.cancel(player: player)
     trackSourceManager.cancel()
     trackSourceManager.resetAttemptState()
     let reason = sources.isEmpty ? "clear" : (queueManager.isEmpty ? "add" : "replace")
-    queueManager.setQueue(sources)
+    let startPlaying = options?.startPlaying ?? false
+    queueManager.setQueue(sources, startIndex: options?.startIndex)
     autoplayManager.bumpQueueVersion()
     playerItemsByIndex.removeAll()
 
     if let idx = queueManager.getCurrentTrackIndex() {
-      syncPlayer(startingAt: idx, autoplay: false)
+      syncPlayer(startingAt: idx, autoplay: startPlaying)
       emitQueueChanged(reason: reason)
       emitTrackChanged(idx, reason: "skipped-to")
       evaluateAutoplay()

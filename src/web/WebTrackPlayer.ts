@@ -5,6 +5,7 @@ import type {
   BrowseNode,
   ErrorCode,
   RemoteControlConfig,
+  SetQueueOptions,
   SetupOptions,
   Track,
   TrackChangedReason,
@@ -442,17 +443,24 @@ export class WebTrackPlayer extends EventEmitter<Record<string, (...args: unknow
     });
   }
 
-  setQueue(tracks: Track[]): void {
+  setQueue(tracks: Track[], options?: SetQueueOptions): void {
     this.autoplay.cancel();
     this.resetTrackSource();
-    const reason = this.queueOrder.setQueue(tracks);
+    const startPlaying = Boolean(options?.startPlaying);
+    const reason = this.queueOrder.setQueue(tracks, options?.startIndex);
     this.emitQueueChanged(reason);
-    if (this.queueOrder.currentIndex >= 0) {
+    const index = this.queueOrder.currentIndex;
+    const track = this.queueOrder.currentTrack;
+    if (index >= 0) {
       this.emit(INTERNAL_TRACK_CHANGED, {
-        track: this.queueOrder.currentIndex,
+        track: index,
         reason: "skipped-to",
       });
-      this.mediaSession.updateMetadata(this.queueOrder.currentTrack);
+      this.mediaSession.updateMetadata(track);
+      if (this.requestProactiveRefreshIfNeeded(index, track, 0, startPlaying)) {
+        return;
+      }
+      this.loadTrackAudio(track, startPlaying);
       this.preloadNextIfNeeded();
       this.evaluateAutoplay();
     } else {

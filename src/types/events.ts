@@ -9,6 +9,7 @@ import type {
   QueueChangedReason,
   RemoteControlConfig,
   RepeatMode,
+  SetQueueOptions,
   SetupOptions,
   Track,
   TrackChangedReason,
@@ -165,7 +166,7 @@ export interface NativeAudioModule extends NativeModule<
   replaceTracks(fromIndex: number, toIndex: number, sources: Track[]): void;
   moveTrack(fromIndex: number, toIndex: number): void;
   reshuffle(order?: number[]): void;
-  setQueue(sources: Track[]): void;
+  setQueue(sources: Track[], options?: SetQueueOptions): void;
   clearQueue(): void;
 
   setVolume(volume: number): void;

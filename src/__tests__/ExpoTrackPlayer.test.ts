@@ -546,4 +546,42 @@ describe("TrackPlayer API Detailed Methods & Edge Cases Unit Tests", () => {
 
     sub.remove();
   });
+
+  test("setQueue forwards sanitized SetQueueOptions and warns on non-finite startIndex", () => {
+    const tracks = [
+      { id: "1", uri: "https://example.com/a.mp3" },
+      { id: "2", uri: "https://example.com/b.mp3" },
+    ];
+
+    (ExpoTrackPlayerModule.setQueue as jest.Mock).mockClear();
+    TrackPlayer.setQueue(tracks);
+    expect(ExpoTrackPlayerModule.setQueue).toHaveBeenLastCalledWith(tracks);
+
+    TrackPlayer.setQueue(tracks, { startIndex: 1, startPlaying: true });
+    expect(ExpoTrackPlayerModule.setQueue).toHaveBeenLastCalledWith(tracks, {
+      startIndex: 1,
+      startPlaying: true,
+    });
+
+    TrackPlayer.setQueue(tracks, { startIndex: -3 });
+    expect(ExpoTrackPlayerModule.setQueue).toHaveBeenLastCalledWith(tracks, {
+      startIndex: 0,
+      startPlaying: false,
+    });
+
+    TrackPlayer.setQueue(tracks, { startIndex: 1.9, startPlaying: true });
+    expect(ExpoTrackPlayerModule.setQueue).toHaveBeenLastCalledWith(tracks, {
+      startIndex: 1,
+      startPlaying: true,
+    });
+
+    TrackPlayer.setQueue(tracks, { startIndex: Number.NaN, startPlaying: false });
+    expect(consoleWarnSpy).toHaveBeenCalledWith(
+      "[expo-track-player] Invalid startIndex for setQueue:",
+      Number.NaN,
+    );
+    expect(ExpoTrackPlayerModule.setQueue).toHaveBeenLastCalledWith(tracks, {
+      startPlaying: false,
+    });
+  });
 });

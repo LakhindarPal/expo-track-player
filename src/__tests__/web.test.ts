@@ -1271,4 +1271,72 @@ describe("WebTrackPlayer & Web Helpers Comprehensive Tests", () => {
       jest.useRealTimers();
     }
   });
+
+  test("WebTrackPlayer setQueue supports startIndex, startPlaying, and lazy TrackSourceRequested", () => {
+    installMockAudio();
+    const player = new WebTrackPlayer();
+    const activeAudio = () =>
+      MockAudio.instances.find((inst) => inst.listenerCount("playing") > 0) ??
+      MockAudio.instances[0];
+    const transitions: { track: number; reason: string }[] = [];
+    const sourceRequests: { requestId: string; index: number; reason: string }[] = [];
+    const states: { state: PlaybackState }[] = [];
+
+    player.addListener(INTERNAL_TRACK_CHANGED, (e) =>
+      transitions.push(e as { track: number; reason: string }),
+    );
+    player.addListener(INTERNAL_TRACK_SOURCE_REQUESTED, (e) =>
+      sourceRequests.push(e as { requestId: string; index: number; reason: string }),
+    );
+    player.addListener(INTERNAL_STATE_CHANGED, (e) => states.push(e as { state: PlaybackState }));
+
+    // startIndex + startPlaying: true loads and plays target directly without loading index 0
+    const playSpy = jest.spyOn(activeAudio(), "play");
+    player.setQueue(
+      [
+        { id: "t0", uri: "https://example.com/0.mp3" },
+        { id: "t1", uri: "https://example.com/1.mp3" },
+        { id: "t2", uri: "https://example.com/2.mp3" },
+      ],
+      { startIndex: 1, startPlaying: true },
+    );
+    expect(activeAudio().src).toBe("https://example.com/1.mp3");
+    expect(playSpy).toHaveBeenCalledTimes(1);
+    expect(transitions[transitions.length - 1]).toEqual({ track: 1, reason: "skipped-to" });
+
+    // startPlaying: false loads target paused even if previously playing
+    activeAudio().dispatch("playing");
+    playSpy.mockClear();
+    player.setQueue(
+      [
+        { id: "a", uri: "https://example.com/a.mp3" },
+        { id: "b", uri: "https://example.com/b.mp3" },
+      ],
+      { startIndex: 1, startPlaying: false },
+    );
+    expect(activeAudio().src).toBe("https://example.com/b.mp3");
+    expect(playSpy).not.toHaveBeenCalled();
+
+    // Empty queue ignores options and transitions to Idle
+    player.setQueue([], { startIndex: 5, startPlaying: true });
+    expect(states[states.length - 1].state).toBe(PlaybackState.Idle);
+
+    // Lazy startIndex triggers TrackSourceRequested and plays after resolve when startPlaying: true
+    player.setTrackSourceListenerEnabled(true);
+    playSpy.mockClear();
+    player.setQueue(
+      [
+        { id: "ok", uri: "https://example.com/ok.mp3" },
+        { id: "lazy", uri: "" },
+      ],
+      { startIndex: 1, startPlaying: true },
+    );
+    expect(sourceRequests).toHaveLength(1);
+    expect(sourceRequests[0]).toMatchObject({ index: 1, reason: "missing" });
+    player.resolveTrackSource(sourceRequests[0].requestId, {
+      uri: "https://example.com/lazy-resolved.mp3",
+    });
+    expect(activeAudio().src).toBe("https://example.com/lazy-resolved.mp3");
+    expect(playSpy).toHaveBeenCalledTimes(1);
+  });
 });
