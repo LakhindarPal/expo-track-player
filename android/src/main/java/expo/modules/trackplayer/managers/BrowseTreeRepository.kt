@@ -33,35 +33,39 @@ object BrowseTreeRepository {
 
     fun getRootChildren(): List<BrowseNodeRecord> = synchronized(lock) { rootNodes }
 
-    fun getNode(id: String): BrowseNodeRecord? = synchronized(lock) {
-        if (id == ROOT_ID) {
-            BrowseNodeRecord(id = ROOT_ID, title = "Root", children = rootNodes)
-        } else {
-            nodeById[id]
+    fun getNode(id: String): BrowseNodeRecord? =
+        synchronized(lock) {
+            if (id == ROOT_ID) {
+                BrowseNodeRecord(id = ROOT_ID, title = "Root", children = rootNodes)
+            } else {
+                nodeById[id]
+            }
         }
-    }
 
-    fun getChildren(parentId: String): List<BrowseNodeRecord> = synchronized(lock) {
-        if (parentId == ROOT_ID) {
-            rootNodes
-        } else {
-            nodeById[parentId]?.children.orEmpty()
+    fun getChildren(parentId: String): List<BrowseNodeRecord> =
+        synchronized(lock) {
+            if (parentId == ROOT_ID) {
+                rootNodes
+            } else {
+                nodeById[parentId]?.children.orEmpty()
+            }
         }
-    }
 
     /**
      * Given a playable leaf node ID, returns all playable sibling tracks and the selected index.
      */
-    fun findPlayableSiblings(mediaId: String): Pair<List<AudioSource>, Int>? = synchronized(lock) {
-        val parentId = parentById[mediaId] ?: return null
-        val siblings = if (parentId == ROOT_ID) rootNodes else nodeById[parentId]?.children.orEmpty()
-        val playable = siblings.mapNotNull { node ->
-            node.track?.let { node.id to it }
+    fun findPlayableSiblings(mediaId: String): Pair<List<AudioSource>, Int>? =
+        synchronized(lock) {
+            val parentId = parentById[mediaId] ?: return null
+            val siblings =
+                if (parentId == ROOT_ID) rootNodes else nodeById[parentId]?.children.orEmpty()
+            val playable = siblings.mapNotNull { node ->
+                node.track?.let { node.id to it }
+            }
+            val selectedIndex = playable.indexOfFirst { it.first == mediaId }
+            if (selectedIndex < 0) return null
+            return playable.map { it.second } to selectedIndex
         }
-        val selectedIndex = playable.indexOfFirst { it.first == mediaId }
-        if (selectedIndex < 0) return null
-        return playable.map { it.second } to selectedIndex
-    }
 
     private fun indexNodes(parentId: String, nodes: List<BrowseNodeRecord>) {
         for (node in nodes) {

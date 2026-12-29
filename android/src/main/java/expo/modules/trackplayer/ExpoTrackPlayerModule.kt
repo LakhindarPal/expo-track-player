@@ -33,6 +33,7 @@ import okhttp3.OkHttpClient
 class ExpoTrackPlayerModule : Module() {
     private val context: Context
         get() = appContext.reactContext ?: throw Exceptions.ReactContextLost()
+
     private val httpClient = OkHttpClient()
     private val mainHandler = Handler(Looper.getMainLooper())
 
@@ -85,33 +86,36 @@ class ExpoTrackPlayerModule : Module() {
                     val okHttpFactory = OkHttpDataSource.Factory(httpClient)
                     val dataSourceFactory = DefaultDataSource.Factory(context, okHttpFactory)
 
-                    val playlist = AudioPlaylist(
-                        context = context,
-                        appContext = appContext,
-                        dataSourceFactory = dataSourceFactory,
-                        updateInterval = 500.0,
-                        options = options,
-                        emitEvent = { event, payload ->
-                            this@ExpoTrackPlayerModule.sendEvent(event, payload ?: emptyMap())
-                        },
-                    )
+                    val playlist =
+                        AudioPlaylist(
+                            context = context,
+                            appContext = appContext,
+                            dataSourceFactory = dataSourceFactory,
+                            updateInterval = 500.0,
+                            options = options,
+                            emitEvent = { event, payload ->
+                                this@ExpoTrackPlayerModule.sendEvent(event, payload ?: emptyMap())
+                            },
+                        )
 
                     playlist.setMediaItemCreator { source ->
                         val uriString = source.uri ?: return@setMediaItemCreator null
                         val uri = uriString.toUri()
-                        val baseUri = if (ResourceUtils.isRawResource(uri)) {
-                            val name = ResourceUtils.getResourceName(uri, uriString)
-                            ResourceUtils.getRawResourceURI(context, name)
-                        } else {
-                            uri
-                        }
+                        val baseUri =
+                            if (ResourceUtils.isRawResource(uri)) {
+                                val name = ResourceUtils.getResourceName(uri, uriString)
+                                ResourceUtils.getRawResourceURI(context, name)
+                            } else {
+                                uri
+                            }
 
-                        val mediaMetadata = MediaMetadata.Builder()
-                            .setTitle(source.title)
-                            .setArtist(source.artist)
-                            .setAlbumTitle(source.album)
-                            .setArtworkUri(source.artwork?.toUri())
-                            .build()
+                        val mediaMetadata =
+                            MediaMetadata.Builder()
+                                .setTitle(source.title)
+                                .setArtist(source.artist)
+                                .setAlbumTitle(source.album)
+                                .setArtworkUri(source.artwork?.toUri())
+                                .build()
 
                         MediaItem.Builder()
                             .setUri(baseUri)
@@ -120,7 +124,9 @@ class ExpoTrackPlayerModule : Module() {
                             .setMediaMetadata(mediaMetadata)
                             .apply {
                                 if (source.isLive == true) {
-                                    setLiveConfiguration(MediaItem.LiveConfiguration.Builder().build())
+                                    setLiveConfiguration(
+                                        MediaItem.LiveConfiguration.Builder().build()
+                                    )
                                 }
                             }
                             .setTag(source)
@@ -149,10 +155,12 @@ class ExpoTrackPlayerModule : Module() {
         }
 
         AsyncFunction("seekTo") { seconds: Double, promise: Promise ->
-            val validSeconds = if (seconds.isNaN() || seconds.isInfinite()) 0.0 else maxOf(0.0, seconds)
-            singletonPlaylist?.seekTo(validSeconds)
-            promise.resolve(null)
-        }.runOnQueue(Queues.MAIN)
+                val validSeconds =
+                    if (seconds.isNaN() || seconds.isInfinite()) 0.0 else maxOf(0.0, seconds)
+                singletonPlaylist?.seekTo(validSeconds)
+                promise.resolve(null)
+            }
+            .runOnQueue(Queues.MAIN)
 
         Function("addTrack") { source: AudioSource ->
             runOnMain { singletonPlaylist?.addTracks(listOf(source)) }
@@ -225,7 +233,11 @@ class ExpoTrackPlayerModule : Module() {
 
         Function("setRemoteControls") { options: RemoteControlConfig ->
             runOnMain {
-                singletonPlaylist?.setActiveForLockScreen(true, singletonPlaylist?.metadata, options)
+                singletonPlaylist?.setActiveForLockScreen(
+                    true,
+                    singletonPlaylist?.metadata,
+                    options,
+                )
             }
         }
 
@@ -235,12 +247,13 @@ class ExpoTrackPlayerModule : Module() {
                 sendEvent(
                     "metadataChanged",
                     mapOf(
-                        "metadata" to mapOf(
-                            "title" to metadata.title,
-                            "artist" to metadata.artist,
-                            "album" to metadata.album,
-                            "artwork" to metadata.artwork,
-                        ),
+                        "metadata" to
+                            mapOf(
+                                "title" to metadata.title,
+                                "artist" to metadata.artist,
+                                "album" to metadata.album,
+                                "artwork" to metadata.artwork,
+                            )
                     ),
                 )
             }

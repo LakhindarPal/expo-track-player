@@ -1,4 +1,4 @@
-import type { Track } from "../types";
+import type { AudioMetadata, Track } from "../types";
 
 import { PlaybackState, RepeatMode } from "../types";
 
@@ -7,6 +7,7 @@ interface State {
   isPlaying: boolean;
   progress: { position: number; buffered: number; duration: number };
   nowPlaying: number;
+  activeMetadata: AudioMetadata | null;
   queue: Track[];
   playbackOrder: number[];
   volume: number;
@@ -21,6 +22,7 @@ const createDefaultState = (): State => ({
   isPlaying: false,
   progress: { position: 0, buffered: 0, duration: 0 },
   nowPlaying: -1,
+  activeMetadata: null,
   queue: [],
   playbackOrder: [],
   volume: 1.0,
@@ -87,24 +89,56 @@ class TrackPlayerStore {
     }
   }
 
-  updateNowPlaying(track: number) {
+  updateNowPlaying(track: number, clearMetadata = true) {
     const validTrack = typeof track === "number" && Number.isInteger(track) ? track : -1;
-    this.update("nowPlaying", validTrack);
+    const shouldClearMetadata = clearMetadata || validTrack < 0;
+    const indexChanged = this.state.nowPlaying !== validTrack;
+    const metadataChanged = shouldClearMetadata && this.state.activeMetadata !== null;
+    if (!indexChanged && !metadataChanged) {
+      return;
+    }
+    this.state.nowPlaying = validTrack;
+    if (shouldClearMetadata) {
+      this.state.activeMetadata = null;
+    }
+    this.notify();
   }
 
-  updateQueue(tracks: Track[], playbackOrder?: number[]) {
+  updateActiveMetadata(metadata: AudioMetadata) {
+    if (this.state.nowPlaying < 0 || !metadata || typeof metadata !== "object") {
+      return;
+    }
+    this.state.activeMetadata = { ...this.state.activeMetadata, ...metadata };
+    this.notify();
+  }
+
+  updateQueue(tracks: Track[], playbackOrder?: number[], currentIndex?: number) {
     const nextQueue = Array.isArray(tracks) ? tracks : [];
     const nextOrder = Array.isArray(playbackOrder) ? playbackOrder : [];
+    const nextIndex =
+      nextQueue.length === 0
+        ? -1
+        : typeof currentIndex === "number" && Number.isInteger(currentIndex)
+          ? currentIndex
+          : this.state.nowPlaying;
     if (
       nextQueue.length === 0 &&
       this.state.queue.length === 0 &&
       nextOrder.length === 0 &&
-      this.state.playbackOrder.length === 0
+      this.state.playbackOrder.length === 0 &&
+      this.state.nowPlaying === -1 &&
+      this.state.activeMetadata === null
     ) {
       return;
     }
     this.state.queue = nextQueue;
     this.state.playbackOrder = nextOrder;
+    if (nextQueue.length === 0) {
+      this.state.nowPlaying = -1;
+      this.state.activeMetadata = null;
+    } else if (typeof currentIndex === "number" && Number.isInteger(currentIndex)) {
+      this.state.nowPlaying = nextIndex;
+    }
     this.notify();
   }
 
@@ -140,6 +174,7 @@ class TrackPlayerStore {
   getIsPlayingSnapshot = () => this.state.isPlaying;
   getProgressSnapshot = () => this.state.progress;
   getNowPlayingSnapshot = () => this.state.nowPlaying;
+  getActiveMetadataSnapshot = () => this.state.activeMetadata;
   getQueueSnapshot = () => this.state.queue;
   getPlaybackOrderSnapshot = () => this.state.playbackOrder;
   getVolumeSnapshot = () => this.state.volume;

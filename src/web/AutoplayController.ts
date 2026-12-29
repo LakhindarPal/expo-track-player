@@ -51,7 +51,7 @@ export class AutoplayController {
       return;
     }
 
-    const key = `${currentTrack?.id ?? currentIndex}#${queueVersion}`;
+    const key = `${currentIndex}#${currentTrack?.id ?? currentTrack?.uri ?? ""}#${queueVersion}`;
     if (key === this.lastRequestKey && this.state !== "inactive") {
       return;
     }

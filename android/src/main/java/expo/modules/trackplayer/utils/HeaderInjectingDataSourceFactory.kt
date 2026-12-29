@@ -31,23 +31,21 @@ internal object MediaHeaders {
 }
 
 /**
- * Wraps an HTTP/DataSource factory and injects per-URI request headers registered in [MediaHeaders].
+ * Wraps an HTTP/DataSource factory and injects per-URI request headers registered in
+ * [MediaHeaders].
  *
  * Uses explicit member forwarding instead of Kotlin `by` delegation so Java interface default
  * methods like [DataSource.getResponseHeaders] are preserved (required for ICY `icy-metaint`).
  */
 @UnstableApi
-internal class HeaderInjectingDataSourceFactory(
-    private val upstreamFactory: DataSource.Factory
-) : DataSource.Factory {
+internal class HeaderInjectingDataSourceFactory(private val upstreamFactory: DataSource.Factory) :
+    DataSource.Factory {
 
     override fun createDataSource(): DataSource {
         return HeaderInjectingDataSource(upstreamFactory.createDataSource())
     }
 
-    private class HeaderInjectingDataSource(
-        private val delegate: DataSource
-    ) : DataSource {
+    private class HeaderInjectingDataSource(private val delegate: DataSource) : DataSource {
 
         override fun addTransferListener(transferListener: TransferListener) {
             delegate.addTransferListener(transferListener)
@@ -56,18 +54,19 @@ internal class HeaderInjectingDataSourceFactory(
         override fun open(dataSpec: DataSpec): Long {
             val uriString = dataSpec.uri.toString()
             val extraHeaders = MediaHeaders.get(uriString)
-            val resolvedSpec = if (!extraHeaders.isNullOrEmpty()) {
-                val merged = LinkedHashMap<String, String>(dataSpec.httpRequestHeaders)
-                merged.putAll(extraHeaders)
-                if (delegate is HttpDataSource) {
-                    extraHeaders.forEach { (key, value) ->
-                        delegate.setRequestProperty(key, value)
+            val resolvedSpec =
+                if (!extraHeaders.isNullOrEmpty()) {
+                    val merged = LinkedHashMap<String, String>(dataSpec.httpRequestHeaders)
+                    merged.putAll(extraHeaders)
+                    if (delegate is HttpDataSource) {
+                        extraHeaders.forEach { (key, value) ->
+                            delegate.setRequestProperty(key, value)
+                        }
                     }
+                    dataSpec.buildUpon().setHttpRequestHeaders(merged).build()
+                } else {
+                    dataSpec
                 }
-                dataSpec.buildUpon().setHttpRequestHeaders(merged).build()
-            } else {
-                dataSpec
-            }
             return delegate.open(resolvedSpec)
         }
 

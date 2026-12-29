@@ -49,14 +49,17 @@ class AutoplayManagerTest {
         waitEndedWithoutTrackCount = 0
         createMediaItemOverride = { mockMediaItem }
 
-        manager = AutoplayManager(
-            preloadManager = preloadManager,
-            createMediaItem = { source -> createMediaItemOverride(source) },
-            emitEvent = { name, payload -> emittedEvents.add(name to payload) },
-            onPromoteToQueue = { source, item, staged -> promoted.add(Triple(source, item, staged)) },
-            onEmitBufferingForWait = { bufferingWaitCount++ },
-            onWaitEndedWithoutTrack = { waitEndedWithoutTrackCount++ },
-        )
+        manager =
+            AutoplayManager(
+                preloadManager = preloadManager,
+                createMediaItem = { source -> createMediaItemOverride(source) },
+                emitEvent = { name, payload -> emittedEvents.add(name to payload) },
+                onPromoteToQueue = { source, item, staged ->
+                    promoted.add(Triple(source, item, staged))
+                },
+                onEmitBufferingForWait = { bufferingWaitCount++ },
+                onWaitEndedWithoutTrack = { waitEndedWithoutTrackCount++ },
+            )
     }
 
     private fun track(id: String) = AudioSource(id = id, uri = "https://example.com/$id.mp3")
@@ -95,6 +98,10 @@ class AutoplayManagerTest {
         val req2 = requestAutoplay(current)
         assertEquals(2, emittedEvents.size)
         assertTrue(req1 != req2)
+
+        // Duplicate track id at a different currentIndex triggers a fresh request
+        manager.onTrackOrOrderChanged(player, 2, current, true, LoopMode.AUTOPLAY)
+        assertEquals(3, emittedEvents.size)
     }
 
     @Test
@@ -149,24 +156,44 @@ class AutoplayManagerTest {
         assertEquals(AutoplayManager.State.PRELOADING, manager.state)
 
         // Outside commit window -> stays preloading
-        manager.onProgress(positionMs = 5_000L, durationMs = 10_000L, isPlaying = true, player = player)
+        manager.onProgress(
+            positionMs = 5_000L,
+            durationMs = 10_000L,
+            isPlaying = true,
+            player = player,
+        )
         assertEquals(AutoplayManager.State.PRELOADING, manager.state)
 
         // Inside 2s commit window while playing -> stages at tail
-        manager.onProgress(positionMs = 8_500L, durationMs = 10_000L, isPlaying = true, player = player)
+        manager.onProgress(
+            positionMs = 8_500L,
+            durationMs = 10_000L,
+            isPlaying = true,
+            player = player,
+        )
         assertEquals(AutoplayManager.State.STAGED, manager.state)
         assertTrue(manager.isStagedItem(2))
         verify(player).addMediaItem(2, mockMediaItem)
 
         // Seek back beyond 3s -> rolls back staged item
         `when`(player.mediaItemCount).thenReturn(3)
-        manager.onProgress(positionMs = 6_000L, durationMs = 10_000L, isPlaying = true, player = player)
+        manager.onProgress(
+            positionMs = 6_000L,
+            durationMs = 10_000L,
+            isPlaying = true,
+            player = player,
+        )
         assertEquals(AutoplayManager.State.PRELOADING, manager.state)
         verify(player).removeMediaItem(2)
 
         // Stage again and transition gaplessly
         `when`(player.mediaItemCount).thenReturn(2)
-        manager.onProgress(positionMs = 9_000L, durationMs = 10_000L, isPlaying = true, player = player)
+        manager.onProgress(
+            positionMs = 9_000L,
+            durationMs = 10_000L,
+            isPlaying = true,
+            player = player,
+        )
         assertEquals(AutoplayManager.State.STAGED, manager.state)
 
         manager.onStagedItemTransitioned()
@@ -196,7 +223,12 @@ class AutoplayManagerTest {
         // Staged item with manual next seeks directly
         val req3 = requestAutoplay()
         manager.setAutoplayTrack(req3, track("rec3"), player)
-        manager.onProgress(positionMs = 9_000L, durationMs = 10_000L, isPlaying = true, player = player)
+        manager.onProgress(
+            positionMs = 9_000L,
+            durationMs = 10_000L,
+            isPlaying = true,
+            player = player,
+        )
         `when`(player.mediaItemCount).thenReturn(3)
         assertTrue(manager.onManualNext(player))
         assertNotNull(manager.pendingSource)
@@ -206,7 +238,12 @@ class AutoplayManagerTest {
     fun cancelWhenStaged_rollsBackRemovesPreloadAndResetsState() {
         val reqId = requestAutoplay()
         manager.setAutoplayTrack(reqId, track("rec"), player)
-        manager.onProgress(positionMs = 9_000L, durationMs = 10_000L, isPlaying = true, player = player)
+        manager.onProgress(
+            positionMs = 9_000L,
+            durationMs = 10_000L,
+            isPlaying = true,
+            player = player,
+        )
         `when`(player.mediaItemCount).thenReturn(3)
 
         manager.cancel(player)

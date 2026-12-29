@@ -29,12 +29,15 @@ class StreamMetadataExtractorTest {
         assertNull(emptyTitle)
         assertNull(emptyArtist)
 
-        // Trimming strips outer spaces before searching for " - ", so leading/trailing hyphens stay in title.
-        val (leadingTitle, leadingArtist) = StreamMetadataExtractor.parseStreamTitle(" - Only Title")
+        // Trimming strips outer spaces before searching for " - ", so leading/trailing hyphens stay
+        // in title.
+        val (leadingTitle, leadingArtist) =
+            StreamMetadataExtractor.parseStreamTitle(" - Only Title")
         assertEquals("- Only Title", leadingTitle)
         assertNull(leadingArtist)
 
-        val (trailingTitle, trailingArtist) = StreamMetadataExtractor.parseStreamTitle("Only Artist - ")
+        val (trailingTitle, trailingArtist) =
+            StreamMetadataExtractor.parseStreamTitle("Only Artist - ")
         assertEquals("Only Artist -", trailingTitle)
         assertNull(trailingArtist)
     }

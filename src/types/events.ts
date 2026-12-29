@@ -91,6 +91,8 @@ export interface InternalQueueChangeEvent {
   tracks: Track[];
   playbackOrder?: number[];
   reason?: QueueChangedReason;
+  /** Canonical active index after the mutation (-1 when empty). Keeps store atomic. */
+  currentIndex?: number;
 }
 
 export interface InternalPlaybackEndedEvent {

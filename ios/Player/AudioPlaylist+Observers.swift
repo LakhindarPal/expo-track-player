@@ -262,6 +262,7 @@ extension AudioPlaylist: AVPlayerItemMetadataOutputPushDelegate {
     emitEvent("queueChanged", [
       "tracks": queueManager.actualQueue.map { $0.toEventDictionary() },
       "playbackOrder": queueManager.playbackOrder,
+      "currentIndex": queueManager.currentTrackIndex,
       "reason": reason,
     ])
   }

@@ -21,7 +21,8 @@ class AutoplayManager(
     private val preloadManager: DefaultPreloadManager,
     private val createMediaItem: (AudioSource) -> MediaItem?,
     private val emitEvent: (String, Map<String, Any?>?) -> Unit,
-    private val onPromoteToQueue: (source: AudioSource, mediaItem: MediaItem, alreadyStaged: Boolean) -> Unit,
+    private val onPromoteToQueue:
+        (source: AudioSource, mediaItem: MediaItem, alreadyStaged: Boolean) -> Unit,
     private val onEmitBufferingForWait: () -> Unit,
     private val onWaitEndedWithoutTrack: () -> Unit,
 ) {
@@ -38,13 +39,15 @@ class AutoplayManager(
         private set
 
     private var activeRequestId: String? = null
-    private var lastRequestedKey: Pair<String, Long>? = null
+    private var lastRequestedKey: Triple<Int, String, Long>? = null
     private var queueVersion: Long = 0L
 
     var pendingSource: AudioSource? = null
         private set
+
     var pendingMediaItem: MediaItem? = null
         private set
+
     private var preloadedMediaSource: MediaSource? = null
 
     /**
@@ -62,11 +65,15 @@ class AutoplayManager(
     }
 
     fun isStagedItem(playerIndex: Int): Boolean =
-        state == State.STAGED && stagedPlayerIndex != C.INDEX_UNSET && playerIndex == stagedPlayerIndex
+        state == State.STAGED &&
+            stagedPlayerIndex != C.INDEX_UNSET &&
+            playerIndex == stagedPlayerIndex
 
     fun isStagedMediaItem(mediaItem: MediaItem?): Boolean {
         val pending = pendingMediaItem ?: return false
-        return state == State.STAGED && mediaItem != null && mediaItem.mediaId == pending.mediaId &&
+        return state == State.STAGED &&
+            mediaItem != null &&
+            mediaItem.mediaId == pending.mediaId &&
             mediaItem.localConfiguration?.tag === pending.localConfiguration?.tag
     }
 
@@ -77,14 +84,19 @@ class AutoplayManager(
         isLastInPlaybackOrder: Boolean,
         loopMode: LoopMode,
     ) {
-        if (loopMode != LoopMode.AUTOPLAY || currentIndex < 0 || currentTrack == null || !isLastInPlaybackOrder) {
+        if (
+            loopMode != LoopMode.AUTOPLAY ||
+                currentIndex < 0 ||
+                currentTrack == null ||
+                !isLastInPlaybackOrder
+        ) {
             if (state != State.INACTIVE) {
                 cancel(player)
             }
             return
         }
 
-        val trackKey = (currentTrack.id ?: currentTrack.uri ?: currentIndex.toString()) to queueVersion
+        val trackKey = Triple(currentIndex, currentTrack.id ?: currentTrack.uri ?: "", queueVersion)
         if (trackKey == lastRequestedKey && state != State.INACTIVE) {
             return
         }
@@ -173,7 +185,8 @@ class AutoplayManager(
             }
 
             State.STAGED -> {
-                // User sought back outside the commit window -> roll back staged tail item, keep preload warm.
+                // User sought back outside the commit window -> roll back staged tail item, keep
+                // preload warm.
                 if (remainingMs > ROLLBACK_WINDOW_MS) {
                     rollbackStagedItem(player)
                     state = State.PRELOADING
@@ -185,8 +198,8 @@ class AutoplayManager(
     }
 
     /**
-     * Handles manual `next()` when on the last track in `RepeatMode.Autoplay`.
-     * Returns `true` if Autoplay handled the action.
+     * Handles manual `next()` when on the last track in `RepeatMode.Autoplay`. Returns `true` if
+     * Autoplay handled the action.
      */
     fun onManualNext(player: ExoPlayer): Boolean {
         return when (state) {
@@ -220,7 +233,8 @@ class AutoplayManager(
     }
 
     /**
-     * Called when ExoPlayer transitions onto the hidden staged autoplay item (gaplessly or via `next()`).
+     * Called when ExoPlayer transitions onto the hidden staged autoplay item (gaplessly or via
+     * `next()`).
      */
     fun onStagedItemTransitioned() {
         val source = pendingSource ?: return
@@ -235,8 +249,8 @@ class AutoplayManager(
     }
 
     /**
-     * Fallback when playback reaches `STATE_ENDED` before the commit window ran (e.g. unknown or short duration).
-     * Returns `true` if Autoplay consumed the end event.
+     * Fallback when playback reaches `STATE_ENDED` before the commit window ran (e.g. unknown or
+     * short duration). Returns `true` if Autoplay consumed the end event.
      */
     fun onQueueEndedFallback(player: ExoPlayer): Boolean {
         return when (state) {
@@ -276,8 +290,7 @@ class AutoplayManager(
         clearPreload()
         try {
             preloadManager.release()
-        } catch (_: Exception) {
-        }
+        } catch (_: Exception) {}
     }
 
     private fun stageInPlayer(player: ExoPlayer) {
@@ -299,7 +312,11 @@ class AutoplayManager(
     private fun rollbackStagedItem(player: ExoPlayer) {
         val idx = stagedPlayerIndex
         stagedPlayerIndex = C.INDEX_UNSET
-        if (idx != C.INDEX_UNSET && idx < player.mediaItemCount && player.currentMediaItemIndex != idx) {
+        if (
+            idx != C.INDEX_UNSET &&
+                idx < player.mediaItemCount &&
+                player.currentMediaItemIndex != idx
+        ) {
             player.removeMediaItem(idx)
         }
     }
@@ -331,8 +348,7 @@ class AutoplayManager(
         pendingMediaItem?.let { item ->
             try {
                 preloadManager.remove(item)
-            } catch (_: Exception) {
-            }
+            } catch (_: Exception) {}
         }
         clearPreloadReferencesOnly()
     }

@@ -139,34 +139,53 @@ export class QueueOrder {
     return { changed: true, removedCurrent };
   }
 
-  replaceTracks(fromIndex: number, toIndex: number, tracks: Track[]): void {
+  replaceTracks(fromIndex: number, toIndex: number, tracks: Track[]): { replacedCurrent: boolean } {
     const safeFrom = Math.max(0, Math.min(fromIndex, this.tracks.length));
     const safeTo = Math.max(safeFrom, Math.min(toIndex, this.tracks.length));
-    this.tracks.splice(safeFrom, safeTo - safeFrom, ...tracks);
+    const removeCount = safeTo - safeFrom;
+    const delta = tracks.length - removeCount;
+    const prevOrderPos = Math.max(0, this.playbackOrder.indexOf(this.currentIndex));
+    const replacedCurrent = this.currentIndex >= safeFrom && this.currentIndex < safeTo;
+
+    this.tracks.splice(safeFrom, removeCount, ...tracks);
 
     if (this.tracks.length === 0) {
       this.playbackOrder = [];
       this.currentIndex = -1;
     } else if (!this.isShuffle) {
       this.playbackOrder = this.tracks.map((_, i) => i);
-      this.currentIndex = Math.max(
-        0,
-        Math.min(this.currentIndex < 0 ? 0 : this.currentIndex, this.tracks.length - 1),
-      );
-    } else {
-      const valid = this.playbackOrder.filter((i) => i < this.tracks.length);
-      const seen = new Set(valid);
-      for (let i = 0; i < this.tracks.length; i++) {
-        if (!seen.has(i)) {
-          valid.push(i);
-        }
+      if (this.currentIndex < 0) {
+        this.currentIndex = 0;
+      } else if (replacedCurrent) {
+        this.currentIndex = Math.max(0, Math.min(safeFrom, this.tracks.length - 1));
+      } else if (this.currentIndex >= safeTo) {
+        this.currentIndex += delta;
       }
-      this.playbackOrder = valid;
-      if (this.currentIndex < 0 || this.currentIndex >= this.tracks.length) {
+    } else {
+      const updatedOrder = this.playbackOrder
+        .filter((i) => i < safeFrom || i >= safeTo)
+        .map((i) => (i >= safeTo ? i + delta : i));
+      const newIndices = tracks.map((_, i) => safeFrom + i);
+      if (newIndices.length > 0) {
+        const insertCursor = Math.min(
+          replacedCurrent ? prevOrderPos : prevOrderPos + 1,
+          updatedOrder.length,
+        );
+        updatedOrder.splice(insertCursor, 0, ...newIndices);
+      }
+      this.playbackOrder = updatedOrder;
+
+      if (this.currentIndex < 0) {
         this.currentIndex = this.playbackOrder[0];
+      } else if (replacedCurrent) {
+        this.currentIndex =
+          this.playbackOrder[Math.min(prevOrderPos, this.playbackOrder.length - 1)];
+      } else if (this.currentIndex >= safeTo) {
+        this.currentIndex += delta;
       }
     }
     this.version++;
+    return { replacedCurrent };
   }
 
   moveTrack(fromIndex: number, toIndex: number): boolean {

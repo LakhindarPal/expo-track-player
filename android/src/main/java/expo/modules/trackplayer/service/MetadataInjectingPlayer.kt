@@ -12,13 +12,11 @@ import expo.modules.trackplayer.models.Metadata
 import java.util.IdentityHashMap
 
 /**
- * Lets MediaSession observe lock-screen metadata updates without replacing the active MediaItem
- * on the underlying ExoPlayer instance.
+ * Lets MediaSession observe lock-screen metadata updates without replacing the active MediaItem on
+ * the underlying ExoPlayer instance.
  */
 @UnstableApi
-internal class MetadataInjectingPlayer(
-    player: Player,
-) : ForwardingPlayer(player) {
+internal class MetadataInjectingPlayer(player: Player) : ForwardingPlayer(player) {
     private val handler = Handler(applicationLooper)
     private val listeners = IdentityHashMap<Player.Listener, Player.Listener>()
     private var injectedMetadata: Metadata? = null
@@ -42,7 +40,8 @@ internal class MetadataInjectingPlayer(
     override fun getMediaMetadata(): MediaMetadata {
         val metadata = injectedMetadata ?: return super.getMediaMetadata()
         val base = super.getMediaMetadata()
-        return base.buildUpon()
+        return base
+            .buildUpon()
             .setTitle(metadata.title ?: base.title)
             .setArtist(metadata.artist ?: base.artist)
             .setAlbumTitle(metadata.album ?: base.albumTitle)
@@ -65,19 +64,15 @@ internal class MetadataInjectingPlayer(
             return
         }
 
-        val events = Player.Events(
-            FlagSet.Builder()
-                .add(Player.EVENT_MEDIA_METADATA_CHANGED)
-                .build(),
-        )
+        val events =
+            Player.Events(FlagSet.Builder().add(Player.EVENT_MEDIA_METADATA_CHANGED).build())
         val currentListeners = synchronized(listeners) { listeners.keys.toList() }
         currentListeners.forEach { it.onMediaMetadataChanged(newMetadata) }
         currentListeners.forEach { it.onEvents(this, events) }
     }
 
-    private inner class MetadataForwardingListener(
-        private val listener: Player.Listener,
-    ) : Player.Listener by listener {
+    private inner class MetadataForwardingListener(private val listener: Player.Listener) :
+        Player.Listener by listener {
         override fun onMediaMetadataChanged(mediaMetadata: MediaMetadata) {
             listener.onMediaMetadataChanged(this@MetadataInjectingPlayer.mediaMetadata)
         }

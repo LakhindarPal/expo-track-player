@@ -70,6 +70,25 @@ describe("React Hooks Unit Tests (RNTL v14)", () => {
 
     expect(result.current.index).toBe(0);
     expect(result.current.track?.title).toBe("Song A");
+
+    // activeMetadata overlays useNowPlaying().track without mutating queue entries
+    await act(async () => {
+      store.updateActiveMetadata({ title: "Live Song A", artist: "DJ" });
+    });
+    expect(result.current.track?.title).toBe("Live Song A");
+    expect(result.current.track?.artist).toBe("DJ");
+    expect(store.getQueueSnapshot()[0].title).toBe("Song A");
+
+    // Preserved on moved shift, cleared on track change
+    await act(async () => {
+      store.updateNowPlaying(0, false);
+    });
+    expect(result.current.track?.title).toBe("Live Song A");
+
+    await act(async () => {
+      store.updateNowPlaying(0, true);
+    });
+    expect(result.current.track?.title).toBe("Song A");
   });
 
   test("useActualQueue reflects track queue list", async () => {

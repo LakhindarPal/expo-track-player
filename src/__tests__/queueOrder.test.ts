@@ -141,6 +141,46 @@ describe("QueueOrder Edge Cases", () => {
     expect(q.tracks).toEqual([]);
     expect(q.currentIndex).toBe(-1);
     expect(q.playbackOrder).toEqual([]);
+
+    // Replacing strictly before currentIndex shifts currentIndex by delta (both linear & shuffled)
+    q.setShuffle(false);
+    q.setQueue(makeTracks("a", "b", "c"));
+    q.currentIndex = 2; // "c"
+    expect(q.replaceTracks(0, 1, makeTracks("x", "y"))).toEqual({ replacedCurrent: false });
+    expect(q.tracks.map((t) => t.id)).toEqual(["x", "y", "b", "c"]);
+    expect(q.currentIndex).toBe(3);
+    expect(q.currentTrack?.id).toBe("c");
+
+    // Replacing with fewer items before currentIndex shifts backward
+    expect(q.replaceTracks(0, 2, makeTracks("z"))).toEqual({ replacedCurrent: false });
+    expect(q.currentIndex).toBe(2);
+    expect(q.currentTrack?.id).toBe("c");
+
+    // Shuffled replace before currentIndex shifts currentIndex and remaps playbackOrder cleanly
+    q.reshuffle([2, 0, 1]); // ["c", "z", "b"]
+    expect(q.replaceTracks(0, 1, makeTracks("p", "q"))).toEqual({ replacedCurrent: false });
+    expect(q.currentIndex).toBe(3);
+    expect(q.currentTrack?.id).toBe("c");
+    expect(new Set(q.playbackOrder).size).toBe(4);
+
+    // Replacing active track in linear mode reports replacedCurrent and clamps to safeFrom
+    q.setShuffle(false);
+    q.setQueue(makeTracks("a", "b", "c"));
+    q.currentIndex = 1; // "b"
+    expect(q.replaceTracks(1, 3, makeTracks("m"))).toEqual({ replacedCurrent: true });
+    expect(q.tracks.map((t) => t.id)).toEqual(["a", "m"]);
+    expect(q.currentIndex).toBe(1);
+    expect(q.currentTrack?.id).toBe("m");
+
+    // Replacing active track while shuffled preserves cursor position and reports replacedCurrent
+    q.setQueue(makeTracks("a", "b", "c"));
+    q.reshuffle([2, 1, 0]); // ["c", "b", "a"]
+    q.currentIndex = 1; // "b" (cursor 1)
+    expect(q.replaceTracks(1, 2, makeTracks("x", "y"))).toEqual({ replacedCurrent: true });
+    expect(q.tracks.map((t) => t.id)).toEqual(["a", "x", "y", "c"]);
+    expect(q.playbackOrder).toEqual([3, 1, 2, 0]);
+    expect(q.currentIndex).toBe(1);
+    expect(q.currentTrack?.id).toBe("x");
   });
 
   test("moveTrack remaps currentIndex and playbackOrder in both directions", () => {

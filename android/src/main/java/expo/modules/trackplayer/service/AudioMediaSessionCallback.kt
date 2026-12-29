@@ -20,27 +20,27 @@ import expo.modules.trackplayer.managers.BrowseTreeRepository
 import expo.modules.trackplayer.models.BrowseNodeRecord
 
 @OptIn(UnstableApi::class)
-class AudioMediaSessionCallback(
-    private val service: TrackPlayerService,
-) : MediaLibraryService.MediaLibrarySession.Callback {
+class AudioMediaSessionCallback(private val service: TrackPlayerService) :
+    MediaLibraryService.MediaLibrarySession.Callback {
 
     private fun BrowseNodeRecord.toMediaItem(): MediaItem {
         val isBrowsable = !this.children.isNullOrEmpty()
         val isPlayable = this.track != null
 
-        val metadata = MediaMetadata.Builder()
-            .setTitle(this.title)
-            .setSubtitle(this.subtitle)
-            .setArtworkUri(this.artwork?.let(Uri::parse))
-            .setIsBrowsable(isBrowsable)
-            .setIsPlayable(isPlayable)
-            .setFolderType(if (isBrowsable) MediaMetadata.FOLDER_TYPE_TITLES else MediaMetadata.FOLDER_TYPE_NONE)
-            .build()
+        val metadata =
+            MediaMetadata.Builder()
+                .setTitle(this.title)
+                .setSubtitle(this.subtitle)
+                .setArtworkUri(this.artwork?.let(Uri::parse))
+                .setIsBrowsable(isBrowsable)
+                .setIsPlayable(isPlayable)
+                .setMediaType(
+                    if (isBrowsable) MediaMetadata.MEDIA_TYPE_FOLDER_MIXED
+                    else MediaMetadata.MEDIA_TYPE_MUSIC
+                )
+                .build()
 
-        return MediaItem.Builder()
-            .setMediaId(this.id)
-            .setMediaMetadata(metadata)
-            .build()
+        return MediaItem.Builder().setMediaId(this.id).setMediaMetadata(metadata).build()
     }
 
     override fun onGetLibraryRoot(
@@ -48,8 +48,11 @@ class AudioMediaSessionCallback(
         browser: MediaSession.ControllerInfo,
         params: LibraryParams?,
     ): ListenableFuture<LibraryResult<MediaItem>> {
-        val root = BrowseTreeRepository.getNode(BrowseTreeRepository.ROOT_ID)?.toMediaItem()
-            ?: return Futures.immediateFuture(LibraryResult.ofError(LibraryResult.RESULT_ERROR_BAD_VALUE))
+        val root =
+            BrowseTreeRepository.getNode(BrowseTreeRepository.ROOT_ID)?.toMediaItem()
+                ?: return Futures.immediateFuture(
+                    LibraryResult.ofError(LibraryResult.RESULT_ERROR_BAD_VALUE)
+                )
         return Futures.immediateFuture(LibraryResult.ofItem(root, null))
     }
 
@@ -62,13 +65,14 @@ class AudioMediaSessionCallback(
         params: LibraryParams?,
     ): ListenableFuture<LibraryResult<ImmutableList<MediaItem>>> {
         val children = BrowseTreeRepository.getChildren(parentId).map { it.toMediaItem() }
-        val paged = if (pageSize > 0 && page >= 0) {
-            val fromIndex = (page * pageSize).coerceIn(0, children.size)
-            val toIndex = ((page + 1) * pageSize).coerceIn(0, children.size)
-            children.subList(fromIndex, toIndex)
-        } else {
-            children
-        }
+        val paged =
+            if (pageSize > 0 && page >= 0) {
+                val fromIndex = (page * pageSize).coerceIn(0, children.size)
+                val toIndex = ((page + 1) * pageSize).coerceIn(0, children.size)
+                children.subList(fromIndex, toIndex)
+            } else {
+                children
+            }
         return Futures.immediateFuture(LibraryResult.ofItemList(paged, null))
     }
 
@@ -77,8 +81,11 @@ class AudioMediaSessionCallback(
         browser: MediaSession.ControllerInfo,
         mediaId: String,
     ): ListenableFuture<LibraryResult<MediaItem>> {
-        val node = BrowseTreeRepository.getNode(mediaId)
-            ?: return Futures.immediateFuture(LibraryResult.ofError(LibraryResult.RESULT_ERROR_BAD_VALUE))
+        val node =
+            BrowseTreeRepository.getNode(mediaId)
+                ?: return Futures.immediateFuture(
+                    LibraryResult.ofError(LibraryResult.RESULT_ERROR_BAD_VALUE)
+                )
         return Futures.immediateFuture(LibraryResult.ofItem(node.toMediaItem(), null))
     }
 
@@ -93,11 +100,17 @@ class AudioMediaSessionCallback(
             val mediaId = mediaItems[0].mediaId
             if (service.playBrowseSiblings(mediaId)) {
                 return Futures.immediateFuture(
-                    MediaSession.MediaItemsWithStartPosition(emptyList(), 0, 0L),
+                    MediaSession.MediaItemsWithStartPosition(emptyList(), 0, 0L)
                 )
             }
         }
-        return super.onSetMediaItems(mediaSession, controller, mediaItems, startIndex, startPositionMs)
+        return super.onSetMediaItems(
+            mediaSession,
+            controller,
+            mediaItems,
+            startIndex,
+            startPositionMs,
+        )
     }
 
     override fun onConnect(
@@ -105,44 +118,49 @@ class AudioMediaSessionCallback(
         controller: MediaSession.ControllerInfo,
     ): MediaSession.ConnectionResult {
         return try {
-            val availablePlayerCommands = MediaSession.ConnectionResult.DEFAULT_PLAYER_COMMANDS
-                .buildUpon()
-                .add(Player.COMMAND_SEEK_IN_CURRENT_MEDIA_ITEM)
-                .add(Player.COMMAND_SEEK_FORWARD)
-                .add(Player.COMMAND_SEEK_BACK)
-                .apply {
-                    if (service.supportsPreviousTrack()) {
-                        add(Player.COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM)
-                        add(Player.COMMAND_SEEK_TO_PREVIOUS)
+            val availablePlayerCommands =
+                MediaSession.ConnectionResult.DEFAULT_PLAYER_COMMANDS.buildUpon()
+                    .add(Player.COMMAND_SEEK_IN_CURRENT_MEDIA_ITEM)
+                    .add(Player.COMMAND_SEEK_FORWARD)
+                    .add(Player.COMMAND_SEEK_BACK)
+                    .apply {
+                        if (service.supportsPreviousTrack()) {
+                            add(Player.COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM)
+                            add(Player.COMMAND_SEEK_TO_PREVIOUS)
+                        }
+                        if (service.supportsNextTrack()) {
+                            add(Player.COMMAND_SEEK_TO_NEXT_MEDIA_ITEM)
+                            add(Player.COMMAND_SEEK_TO_NEXT)
+                        }
+                        if (service.supportsStop()) {
+                            add(Player.COMMAND_STOP)
+                        }
                     }
-                    if (service.supportsNextTrack()) {
-                        add(Player.COMMAND_SEEK_TO_NEXT_MEDIA_ITEM)
-                        add(Player.COMMAND_SEEK_TO_NEXT)
-                    }
-                    if (service.supportsStop()) {
-                        add(Player.COMMAND_STOP)
-                    }
-                }
-                .build()
+                    .build()
 
-            val availableSessionCommands = MediaSession.ConnectionResult.DEFAULT_SESSION_COMMANDS
-                .buildUpon()
-                .add(SessionCommand(TrackPlayerService.ACTION_SEEK_BACKWARD, Bundle.EMPTY))
-                .add(SessionCommand(TrackPlayerService.ACTION_SEEK_FORWARD, Bundle.EMPTY))
-                .apply {
-                    if (service.supportsPreviousTrack()) {
-                        add(SessionCommand(TrackPlayerService.ACTION_PREVIOUS_TRACK, Bundle.EMPTY))
+            val availableSessionCommands =
+                MediaSession.ConnectionResult.DEFAULT_SESSION_COMMANDS.buildUpon()
+                    .add(SessionCommand(TrackPlayerService.ACTION_SEEK_BACKWARD, Bundle.EMPTY))
+                    .add(SessionCommand(TrackPlayerService.ACTION_SEEK_FORWARD, Bundle.EMPTY))
+                    .apply {
+                        if (service.supportsPreviousTrack()) {
+                            add(
+                                SessionCommand(
+                                    TrackPlayerService.ACTION_PREVIOUS_TRACK,
+                                    Bundle.EMPTY,
+                                )
+                            )
+                        }
+                        if (service.supportsNextTrack()) {
+                            add(SessionCommand(TrackPlayerService.ACTION_NEXT_TRACK, Bundle.EMPTY))
+                        }
+                        if (service.supportsStop()) {
+                            add(SessionCommand(TrackPlayerService.ACTION_STOP, Bundle.EMPTY))
+                        }
                     }
-                    if (service.supportsNextTrack()) {
-                        add(SessionCommand(TrackPlayerService.ACTION_NEXT_TRACK, Bundle.EMPTY))
-                    }
-                    if (service.supportsStop()) {
-                        add(SessionCommand(TrackPlayerService.ACTION_STOP, Bundle.EMPTY))
-                    }
-                }
-                .build()
+                    .build()
 
-            MediaSession.ConnectionResult.AcceptedResultBuilder(session)
+            MediaSession.ConnectionResult.AcceptedResultBuilder(session, controller)
                 .setAvailablePlayerCommands(availablePlayerCommands)
                 .setAvailableSessionCommands(availableSessionCommands)
                 .build()

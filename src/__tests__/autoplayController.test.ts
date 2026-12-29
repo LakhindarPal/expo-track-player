@@ -69,6 +69,11 @@ describe("AutoplayController Edge Cases", () => {
     // Switching away from Autoplay cancels active request
     controller.evaluate({ ...params, repeatMode: RepeatMode.None });
     expect(controller.state).toBe("inactive");
+
+    // Duplicate track id at a different queue index triggers a separate request
+    controller.evaluate({ ...params, currentIndex: 1 });
+    controller.evaluate({ ...params, currentIndex: 2 });
+    expect(callbacks.onRequestTrack).toHaveBeenCalledTimes(3);
   });
 
   test("preloads on valid setTrack and ignores stale or duplicate requestIds", () => {

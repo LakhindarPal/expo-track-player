@@ -261,10 +261,26 @@ export class WebTrackPlayer extends EventEmitter<Record<string, (...args: unknow
   }
 
   insertTracks(index: number, tracks: Track[]): void {
+    const wasEmpty = this.queueOrder.tracks.length === 0;
+    const previousIndex = this.queueOrder.currentIndex;
     if (!this.queueOrder.insertTracks(index, tracks)) {
       return;
     }
-    this.afterQueueMutation("insert");
+    this.autoplay.cancel();
+    this.emitQueueChanged("insert");
+    if (wasEmpty && this.queueOrder.currentIndex >= 0) {
+      this.emit(INTERNAL_TRACK_CHANGED, {
+        track: this.queueOrder.currentIndex,
+        reason: "skipped-to",
+      });
+    } else if (
+      this.queueOrder.currentIndex !== previousIndex &&
+      this.queueOrder.currentIndex >= 0
+    ) {
+      this.emit(INTERNAL_TRACK_CHANGED, { track: this.queueOrder.currentIndex, reason: "moved" });
+    }
+    this.preloadNextIfNeeded();
+    this.evaluateAutoplay();
   }
 
   removeTrack(index: number): void {
@@ -272,18 +288,34 @@ export class WebTrackPlayer extends EventEmitter<Record<string, (...args: unknow
   }
 
   removeTracks(fromIndex: number, toIndex: number): void {
+    const wasPlaying = this.lastIsPlaying;
+    const previousIndex = this.queueOrder.currentIndex;
     const { changed, removedCurrent } = this.queueOrder.removeTracks(fromIndex, toIndex);
     if (!changed) {
       return;
     }
+    this.autoplay.cancel();
     if (this.queueOrder.tracks.length === 0) {
       this.engine.stop();
       this.icyExtractor.stop();
+      this.mediaSession.updateMetadata(null);
+      this.emitIsPlaying(false);
+      this.emitState(PlaybackState.Idle);
+      this.emitQueueChanged("remove");
+      return;
     }
-    this.afterQueueMutation("remove");
-    if (removedCurrent && this.queueOrder.currentIndex >= 0) {
+    this.emitQueueChanged("remove");
+    if (removedCurrent) {
+      this.reloadCurrentTrack(wasPlaying);
+      this.emit(INTERNAL_TRACK_CHANGED, { track: this.queueOrder.currentIndex, reason: "removed" });
+    } else if (
+      this.queueOrder.currentIndex !== previousIndex &&
+      this.queueOrder.currentIndex >= 0
+    ) {
       this.emit(INTERNAL_TRACK_CHANGED, { track: this.queueOrder.currentIndex, reason: "removed" });
     }
+    this.preloadNextIfNeeded();
+    this.evaluateAutoplay();
   }
 
   replaceTrack(index: number, track: Track): void {
@@ -291,15 +323,66 @@ export class WebTrackPlayer extends EventEmitter<Record<string, (...args: unknow
   }
 
   replaceTracks(fromIndex: number, toIndex: number, tracks: Track[]): void {
-    this.queueOrder.replaceTracks(fromIndex, toIndex, tracks);
-    this.afterQueueMutation("replace");
+    const wasPlaying = this.lastIsPlaying;
+    const previousIndex = this.queueOrder.currentIndex;
+    const { replacedCurrent } = this.queueOrder.replaceTracks(fromIndex, toIndex, tracks);
+    this.autoplay.cancel();
+    if (this.queueOrder.tracks.length === 0) {
+      this.engine.stop();
+      this.icyExtractor.stop();
+      this.mediaSession.updateMetadata(null);
+      this.emitIsPlaying(false);
+      this.emitState(PlaybackState.Idle);
+      this.emitQueueChanged("replace");
+      return;
+    }
+    this.emitQueueChanged("replace");
+    if (replacedCurrent) {
+      this.reloadCurrentTrack(wasPlaying);
+      this.emit(INTERNAL_TRACK_CHANGED, {
+        track: this.queueOrder.currentIndex,
+        reason: "replaced",
+      });
+    } else if (
+      this.queueOrder.currentIndex !== previousIndex &&
+      this.queueOrder.currentIndex >= 0
+    ) {
+      this.emit(INTERNAL_TRACK_CHANGED, {
+        track: this.queueOrder.currentIndex,
+        reason: "replaced",
+      });
+    }
+    this.preloadNextIfNeeded();
+    this.evaluateAutoplay();
+  }
+
+  private reloadCurrentTrack(autoplay: boolean): void {
+    const track = this.queueOrder.currentTrack;
+    this.mediaSession.updateMetadata(track);
+    if (track && typeof track.uri === "string") {
+      this.engine.load(track.uri, autoplay);
+      if (track.isLive && this.updateMetadataFromIcy) {
+        this.icyExtractor.start(track.uri);
+      } else {
+        this.icyExtractor.stop();
+      }
+    } else {
+      this.icyExtractor.stop();
+    }
   }
 
   moveTrack(fromIndex: number, toIndex: number): void {
+    const previousIndex = this.queueOrder.currentIndex;
     if (!this.queueOrder.moveTrack(fromIndex, toIndex)) {
       return;
     }
-    this.afterQueueMutation("move");
+    this.autoplay.cancel();
+    this.emitQueueChanged("move");
+    if (this.queueOrder.currentIndex !== previousIndex && this.queueOrder.currentIndex >= 0) {
+      this.emit(INTERNAL_TRACK_CHANGED, { track: this.queueOrder.currentIndex, reason: "moved" });
+    }
+    this.preloadNextIfNeeded();
+    this.evaluateAutoplay();
   }
 
   reshuffle(order?: number[]): void {
@@ -326,6 +409,9 @@ export class WebTrackPlayer extends EventEmitter<Record<string, (...args: unknow
     } else {
       this.engine.stop();
       this.icyExtractor.stop();
+      this.mediaSession.updateMetadata(null);
+      this.emitIsPlaying(false);
+      this.emitState(PlaybackState.Idle);
     }
   }
 
@@ -335,6 +421,9 @@ export class WebTrackPlayer extends EventEmitter<Record<string, (...args: unknow
     this.queueOrder.clear();
     this.engine.stop();
     this.icyExtractor.stop();
+    this.mediaSession.updateMetadata(null);
+    this.emitIsPlaying(false);
+    this.emitState(PlaybackState.Idle);
     this.emitQueueChanged("clear");
   }
 
@@ -343,9 +432,7 @@ export class WebTrackPlayer extends EventEmitter<Record<string, (...args: unknow
     if (!current) {
       return;
     }
-    const updated = { ...current, ...metadata };
-    this.queueOrder.tracks[this.queueOrder.currentIndex] = updated;
-    this.mediaSession.updateMetadata(updated);
+    this.mediaSession.updateMetadata({ ...current, ...metadata });
     this.emit(INTERNAL_METADATA_CHANGED, { metadata });
   }
 
@@ -486,6 +573,7 @@ export class WebTrackPlayer extends EventEmitter<Record<string, (...args: unknow
     this.emit(INTERNAL_QUEUE_CHANGED, {
       tracks: [...this.queueOrder.tracks],
       playbackOrder: [...this.queueOrder.playbackOrder],
+      currentIndex: this.queueOrder.currentIndex,
       reason,
     });
   }

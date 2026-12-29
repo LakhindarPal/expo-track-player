@@ -212,6 +212,11 @@ class QueueManager {
   func replace(from fromIndex: Int, to toIndex: Int, with sources: [AudioSource]) {
     let safeFrom = max(0, min(fromIndex, actualQueue.count))
     let safeTo = max(safeFrom, min(toIndex, actualQueue.count))
+    let removeCount = safeTo - safeFrom
+    let delta = sources.count - removeCount
+    let previousCursor = orderCursor ?? 0
+    let replacedCurrent = currentTrackIndex >= safeFrom && currentTrackIndex < safeTo
+
     actualQueue.replaceSubrange(safeFrom..<safeTo, with: sources)
 
     if actualQueue.isEmpty {
@@ -222,18 +227,31 @@ class QueueManager {
 
     if !isShuffleEnabled {
       playbackOrder = Array(0..<actualQueue.count)
-      currentTrackIndex = max(0, min(currentTrackIndex < 0 ? 0 : currentTrackIndex, actualQueue.count - 1))
+      if currentTrackIndex < 0 {
+        currentTrackIndex = 0
+      } else if replacedCurrent {
+        currentTrackIndex = max(0, min(safeFrom, actualQueue.count - 1))
+      } else if currentTrackIndex >= safeTo {
+        currentTrackIndex += delta
+      }
     } else {
-      // Preserve existing order positions where valid, append any newly grown tail indices.
-      let validCount = actualQueue.count
-      var updatedOrder = playbackOrder.filter { $0 < validCount }
-      let existing = Set(updatedOrder)
-      for i in 0..<validCount where !existing.contains(i) {
-        updatedOrder.append(i)
+      var updatedOrder = playbackOrder.compactMap { idx -> Int? in
+        if idx >= safeFrom && idx < safeTo { return nil }
+        return idx >= safeTo ? idx + delta : idx
+      }
+      let newIndices = Array(safeFrom..<(safeFrom + sources.count))
+      if !newIndices.isEmpty {
+        let insertCursor = min(replacedCurrent ? previousCursor : previousCursor + 1, updatedOrder.count)
+        updatedOrder.insert(contentsOf: newIndices, at: insertCursor)
       }
       playbackOrder = updatedOrder
-      if currentTrackIndex < 0 || currentTrackIndex >= validCount {
+
+      if currentTrackIndex < 0 {
         currentTrackIndex = playbackOrder[0]
+      } else if replacedCurrent {
+        currentTrackIndex = playbackOrder[min(previousCursor, playbackOrder.count - 1)]
+      } else if currentTrackIndex >= safeTo {
+        currentTrackIndex += delta
       }
     }
   }

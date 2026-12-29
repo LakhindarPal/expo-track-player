@@ -66,7 +66,7 @@ final class AutoplayManager {
       return
     }
 
-    let key = "\(currentTrack.id ?? currentTrack.uri ?? "\(currentIndex)")#\(queueVersion)"
+    let key = "\(currentIndex)#\(currentTrack.id ?? currentTrack.uri ?? "")#\(queueVersion)"
     if key == lastRequestedKey && state != .inactive {
       return
     }

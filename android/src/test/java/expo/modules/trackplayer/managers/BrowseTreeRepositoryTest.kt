@@ -20,15 +20,17 @@ class BrowseTreeRepositoryTest {
     fun getNodeAndChildren_returnRootAndNestedNodes() {
         val trackA = AudioSource(id = "a", uri = "https://example.com/a.mp3", title = "A")
         val trackB = AudioSource(id = "b", uri = "https://example.com/b.mp3", title = "B")
-        val folder = BrowseNodeRecord(
-            id = "album-1",
-            title = "Album 1",
-            children = listOf(
-                BrowseNodeRecord(id = "track-a", title = "Track A", track = trackA),
-                BrowseNodeRecord(id = "sub-folder", title = "Sub Folder"),
-                BrowseNodeRecord(id = "track-b", title = "Track B", track = trackB),
-            ),
-        )
+        val folder =
+            BrowseNodeRecord(
+                id = "album-1",
+                title = "Album 1",
+                children =
+                    listOf(
+                        BrowseNodeRecord(id = "track-a", title = "Track A", track = trackA),
+                        BrowseNodeRecord(id = "sub-folder", title = "Sub Folder"),
+                        BrowseNodeRecord(id = "track-b", title = "Track B", track = trackB),
+                    ),
+            )
         BrowseTreeRepository.setTree(listOf(folder))
 
         val root = BrowseTreeRepository.getNode(BrowseTreeRepository.ROOT_ID)
@@ -45,15 +47,17 @@ class BrowseTreeRepositoryTest {
     fun findPlayableSiblings_filtersOutFoldersAndReturnsSelectedIndex() {
         val trackA = AudioSource(id = "a", uri = "https://example.com/a.mp3")
         val trackB = AudioSource(id = "b", uri = "https://example.com/b.mp3")
-        val folder = BrowseNodeRecord(
-            id = "album-1",
-            title = "Album 1",
-            children = listOf(
-                BrowseNodeRecord(id = "track-a", title = "A", track = trackA),
-                BrowseNodeRecord(id = "non-playable", title = "Folder"),
-                BrowseNodeRecord(id = "track-b", title = "B", track = trackB),
-            ),
-        )
+        val folder =
+            BrowseNodeRecord(
+                id = "album-1",
+                title = "Album 1",
+                children =
+                    listOf(
+                        BrowseNodeRecord(id = "track-a", title = "A", track = trackA),
+                        BrowseNodeRecord(id = "non-playable", title = "Folder"),
+                        BrowseNodeRecord(id = "track-b", title = "B", track = trackB),
+                    ),
+            )
         BrowseTreeRepository.setTree(listOf(folder))
 
         val result = BrowseTreeRepository.findPlayableSiblings("track-b")
@@ -73,7 +77,7 @@ class BrowseTreeRepositoryTest {
             listOf(
                 BrowseNodeRecord(id = "n1", title = "1", track = track1),
                 BrowseNodeRecord(id = "n2", title = "2", track = track2),
-            ),
+            )
         )
 
         val result = BrowseTreeRepository.findPlayableSiblings("n1")
@@ -99,11 +103,12 @@ class BrowseTreeRepositoryTest {
 
     @Test
     fun setTree_clearsStaleNodesFromPreviousTree() {
-        val oldNode = BrowseNodeRecord(
-            id = "old",
-            title = "Old",
-            track = AudioSource(id = "old", uri = "https://example.com/old.mp3"),
-        )
+        val oldNode =
+            BrowseNodeRecord(
+                id = "old",
+                title = "Old",
+                track = AudioSource(id = "old", uri = "https://example.com/old.mp3"),
+            )
         BrowseTreeRepository.setTree(listOf(oldNode))
         assertNotNull(BrowseTreeRepository.getNode("old"))
 

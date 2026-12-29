@@ -132,6 +132,32 @@ struct QueueManagerTests {
     #expect(q.isEmpty)
     #expect(q.currentTrackIndex == -1)
     #expect(q.playbackOrder.isEmpty)
+
+    // Replacing strictly before currentTrackIndex shifts index by delta
+    q.setShuffle(enabled: false)
+    q.setQueue(makeSources(["a", "b", "c"]))
+    q.skipTo(actualIndex: 2) // "c"
+    q.replace(from: 0, to: 1, with: makeSources(["x", "y"]))
+    #expect(q.actualQueue.map { $0.id } == ["x", "y", "b", "c"])
+    #expect(q.currentTrackIndex == 3)
+    #expect(q.getCurrentSource()?.id == "c")
+
+    // Shuffled replace before currentTrackIndex keeps active track and remaps playbackOrder
+    q.reshuffle(order: [3, 0, 1, 2])
+    q.replace(from: 0, to: 1, with: makeSources(["p", "q"]))
+    #expect(q.currentTrackIndex == 4)
+    #expect(q.getCurrentSource()?.id == "c")
+    #expect(Set(q.playbackOrder).count == 5)
+
+    // Replacing active track while shuffled preserves cursor position
+    q.setQueue(makeSources(["a", "b", "c"]))
+    q.reshuffle(order: [2, 1, 0]) // ["c", "b", "a"]
+    q.skipTo(actualIndex: 1) // "b" (cursor 1)
+    q.replace(from: 1, to: 2, with: makeSources(["x", "y"]))
+    #expect(q.actualQueue.map { $0.id } == ["a", "x", "y", "c"])
+    #expect(q.playbackOrder == [3, 1, 2, 0])
+    #expect(q.currentTrackIndex == 1)
+    #expect(q.getCurrentSource()?.id == "x")
   }
 
   @Test("reshuffle falls back cleanly on invalid or duplicate orders")

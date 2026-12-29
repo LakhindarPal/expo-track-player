@@ -271,47 +271,70 @@ class AudioPlaylist: NSObject, LockScreenPlayable {
     guard !sources.isEmpty else { return }
     autoplayManager.cancel(player: player)
     let wasEmpty = queueManager.isEmpty
+    let previousIndex = queueManager.currentTrackIndex
     queueManager.add(sources: sources)
-    finishInsertOrAdd(wasEmpty: wasEmpty, reason: "add")
+    finishInsertOrAdd(wasEmpty: wasEmpty, previousIndex: previousIndex, reason: "add")
   }
 
   func insertTracks(_ sources: [AudioSource], at index: Int) {
     guard !sources.isEmpty else { return }
     autoplayManager.cancel(player: player)
     let wasEmpty = queueManager.isEmpty
+    let previousIndex = queueManager.currentTrackIndex
     queueManager.insert(sources: sources, at: index)
-    finishInsertOrAdd(wasEmpty: wasEmpty, reason: "insert")
+    finishInsertOrAdd(wasEmpty: wasEmpty, previousIndex: previousIndex, reason: "insert")
   }
 
-  private func finishInsertOrAdd(wasEmpty: Bool, reason: String) {
+  private func finishInsertOrAdd(wasEmpty: Bool, previousIndex: Int, reason: String) {
     autoplayManager.bumpQueueVersion()
     if wasEmpty { syncPlayer(startingAt: 0, autoplay: false) } else { ensureNextItemEnqueued() }
     emitQueueChanged(reason: reason)
-    if wasEmpty { emitTrackChanged(0, reason: "skipped-to") }
+    if wasEmpty {
+      emitTrackChanged(0, reason: "skipped-to")
+    } else if queueManager.currentTrackIndex != previousIndex {
+      emitTrackChanged(queueManager.currentTrackIndex, reason: "moved")
+    }
     evaluateAutoplay()
   }
 
   func removeTracks(from fromIndex: Int, to toIndex: Int) {
     guard fromIndex >= 0, toIndex > fromIndex, fromIndex < queueManager.count else { return }
     autoplayManager.cancel(player: player)
-    let removedCurrent = queueManager.currentTrackIndex >= fromIndex && queueManager.currentTrackIndex < toIndex
+    let previousIndex = queueManager.currentTrackIndex
+    let removedCurrent = previousIndex >= fromIndex && previousIndex < toIndex
     let shouldPlay = isPlaying
 
     queueManager.remove(from: fromIndex, to: toIndex)
-    finishRangeMutation(affectedCurrent: removedCurrent, shouldPlay: shouldPlay, reason: "remove")
+    finishRangeMutation(
+      affectedCurrent: removedCurrent,
+      indexChanged: queueManager.currentTrackIndex != previousIndex,
+      shouldPlay: shouldPlay,
+      reason: "remove"
+    )
   }
 
   func replaceTracks(from fromIndex: Int, to toIndex: Int, with sources: [AudioSource]) {
     guard fromIndex >= 0, toIndex >= fromIndex, fromIndex <= queueManager.count else { return }
     autoplayManager.cancel(player: player)
-    let replacedCurrent = queueManager.currentTrackIndex >= fromIndex && queueManager.currentTrackIndex < toIndex
+    let previousIndex = queueManager.currentTrackIndex
+    let replacedCurrent = previousIndex >= fromIndex && previousIndex < toIndex
     let shouldPlay = isPlaying
 
     queueManager.replace(from: fromIndex, to: toIndex, with: sources)
-    finishRangeMutation(affectedCurrent: replacedCurrent, shouldPlay: shouldPlay, reason: "replace")
+    finishRangeMutation(
+      affectedCurrent: replacedCurrent,
+      indexChanged: queueManager.currentTrackIndex != previousIndex,
+      shouldPlay: shouldPlay,
+      reason: "replace"
+    )
   }
 
-  private func finishRangeMutation(affectedCurrent: Bool, shouldPlay: Bool, reason: String) {
+  private func finishRangeMutation(
+    affectedCurrent: Bool,
+    indexChanged: Bool,
+    shouldPlay: Bool,
+    reason: String
+  ) {
     autoplayManager.bumpQueueVersion()
     playerItemsByIndex.removeAll()
     if queueManager.isEmpty {
@@ -320,13 +343,17 @@ class AudioPlaylist: NSObject, LockScreenPlayable {
       emitPlaybackState("idle")
       return
     }
+    let trackReason = reason == "remove" ? "removed" : "replaced"
     if affectedCurrent {
       syncPlayer(startingAt: queueManager.currentTrackIndex, autoplay: shouldPlay)
       emitQueueChanged(reason: reason)
-      emitTrackChanged(queueManager.currentTrackIndex, reason: reason == "remove" ? "removed" : "replaced")
+      emitTrackChanged(queueManager.currentTrackIndex, reason: trackReason)
     } else {
       ensureNextItemEnqueued()
       emitQueueChanged(reason: reason)
+      if indexChanged {
+        emitTrackChanged(queueManager.currentTrackIndex, reason: trackReason)
+      }
     }
     evaluateAutoplay()
   }
@@ -334,11 +361,15 @@ class AudioPlaylist: NSObject, LockScreenPlayable {
   func move(from fromIndex: Int, to toIndex: Int) {
     guard queueManager.actualQueue.indices.contains(fromIndex) else { return }
     autoplayManager.cancel(player: player)
+    let previousIndex = queueManager.currentTrackIndex
     queueManager.move(from: fromIndex, to: toIndex)
     autoplayManager.bumpQueueVersion()
     playerItemsByIndex.removeAll()
     ensureNextItemEnqueued()
     emitQueueChanged(reason: "move")
+    if queueManager.currentTrackIndex != previousIndex {
+      emitTrackChanged(queueManager.currentTrackIndex, reason: "moved")
+    }
     evaluateAutoplay()
   }
 

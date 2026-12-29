@@ -121,4 +121,44 @@ describe("TrackPlayerStore Unit & Stress Tests", () => {
     store.updateRepeatMode(RepeatMode.Autoplay);
     expect(store.getRepeatModeSnapshot()).toBe(RepeatMode.Autoplay);
   });
+
+  test("updateQueue updates queue, order, and nowPlaying atomically and resets on empty queue", () => {
+    const listener = jest.fn();
+    const unsubscribe = store.subscribe(listener);
+
+    store.updateQueue(
+      [
+        { id: "1", uri: "a.mp3" },
+        { id: "2", uri: "b.mp3" },
+        { id: "3", uri: "c.mp3" },
+      ],
+      [0, 1, 2],
+      2,
+    );
+    expect(listener).toHaveBeenCalledTimes(1);
+    expect(store.getNowPlayingSnapshot()).toBe(2);
+
+    store.updateActiveMetadata({ title: "Live Override" });
+    expect(listener).toHaveBeenCalledTimes(2);
+    expect(store.getActiveMetadataSnapshot()).toEqual({ title: "Live Override" });
+
+    // Preserved when clearMetadata=false (e.g. reason "moved")
+    store.updateNowPlaying(1, false);
+    expect(store.getNowPlayingSnapshot()).toBe(1);
+    expect(store.getActiveMetadataSnapshot()).toEqual({ title: "Live Override" });
+
+    // Cleared on normal track change
+    store.updateNowPlaying(0, true);
+    expect(store.getActiveMetadataSnapshot()).toBeNull();
+
+    // Emptying queue resets nowPlaying and activeMetadata in a single notification
+    store.updateActiveMetadata({ title: "Temp" });
+    listener.mockClear();
+    store.updateQueue([], [], -1);
+    expect(listener).toHaveBeenCalledTimes(1);
+    expect(store.getNowPlayingSnapshot()).toBe(-1);
+    expect(store.getActiveMetadataSnapshot()).toBeNull();
+
+    unsubscribe();
+  });
 });

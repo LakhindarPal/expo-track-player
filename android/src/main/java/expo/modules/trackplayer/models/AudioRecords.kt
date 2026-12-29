@@ -17,7 +17,7 @@ class AudioSource(
     @Field val duration: Double? = null,
     @Field val isLive: Boolean? = null,
     @Field val mimeType: String? = null,
-    @Field val extras: Map<String, Any?>? = null
+    @Field val extras: Map<String, Any?>? = null,
 ) : Record
 
 enum class LoopMode(val value: String) : Enumerable {

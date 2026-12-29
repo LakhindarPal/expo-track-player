@@ -81,11 +81,21 @@ struct AutoplayManagerTests {
     )
     #expect(requestIds.count == 1)
 
+    // Duplicate track id at a different currentIndex triggers a fresh request
+    manager.onTrackOrOrderChanged(
+      player: player,
+      currentIndex: 2,
+      currentTrack: current,
+      isLastInPlaybackOrder: true,
+      loopMode: .autoplay
+    )
+    #expect(requestIds.count == 2)
+
     manager.setAutoplayTrack(requestId: "stale-id", source: makeTrack("bad"), player: player)
     #expect(manager.state == .requested)
     #expect(manager.pendingSource == nil)
 
-    manager.setAutoplayTrack(requestId: requestIds[0], source: makeTrack("rec"), player: player)
+    manager.setAutoplayTrack(requestId: requestIds[1], source: makeTrack("rec"), player: player)
     #expect(manager.state == .preloading)
     #expect(manager.pendingSource?.id == "rec")
 

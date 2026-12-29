@@ -12,6 +12,11 @@ export function useNowPlaying(): NowPlaying {
     store.getNowPlayingSnapshot,
     store.getNowPlayingSnapshot,
   );
+  const activeMetadata = useSyncExternalStore(
+    store.subscribe,
+    store.getActiveMetadataSnapshot,
+    store.getActiveMetadataSnapshot,
+  );
   const queue = useSyncExternalStore(
     store.subscribe,
     store.getQueueSnapshot,
@@ -23,6 +28,9 @@ export function useNowPlaying(): NowPlaying {
     if (currentIndex < 0 || !queue.length) {
       return EMPTY_NOW_PLAYING;
     }
+    if (currentTrack && activeMetadata) {
+      return { index: currentIndex, track: { ...currentTrack, ...activeMetadata } };
+    }
     return { index: currentIndex, track: currentTrack };
-  }, [currentIndex, currentTrack, queue.length]);
+  }, [activeMetadata, currentIndex, currentTrack, queue.length]);
 }

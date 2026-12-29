@@ -20,14 +20,23 @@ interface LockScreenPlayable {
     var mediaSession: MediaSession
     val serviceConnection: AudioPlaybackServiceConnection
 
-    val isLive: Boolean get() = player.isCurrentMediaItemLive
-    val supportsNextTrack: Boolean get() = false
-    val supportsPreviousTrack: Boolean get() = false
+    val isLive: Boolean
+        get() = player.isCurrentMediaItemLive
+
+    val supportsNextTrack: Boolean
+        get() = false
+
+    val supportsPreviousTrack: Boolean
+        get() = false
 
     fun assignBasicMediaSession()
+
     fun stop() = player.stop()
+
     fun nextTrack() = Unit
+
     fun previousTrack() = Unit
+
     fun emitRemoteEvent(event: String, payload: Map<String, Any>? = null) = Unit
 
     fun setActiveForLockScreen(
@@ -48,9 +57,11 @@ interface LockScreenPlayable {
             if (binder != null && serviceConnection.bindingState == ServiceBindingState.BOUND) {
                 binder.service.setPlayableOptions(this, metadata, options)
             } else if (serviceConnection.bindingState != ServiceBindingState.BINDING) {
-                appContext?.jsLogger?.error(
-                    "[expo-track-player] Failed to activate lock screen controls - service binding failed",
-                )
+                appContext
+                    ?.jsLogger
+                    ?.error(
+                        "[expo-track-player] Failed to activate lock screen controls - service binding failed"
+                    )
             }
         } else if (isActiveForLockScreen) {
             this.isActiveForLockScreen = false
@@ -65,9 +76,11 @@ interface LockScreenPlayable {
         if (binder != null && serviceConnection.bindingState == ServiceBindingState.BOUND) {
             binder.service.setPlayableMetadata(this, metadata)
         } else {
-            appContext?.jsLogger?.warn(
-                "[expo-track-player] Cannot update lock screen metadata - service not connected",
-            )
+            appContext
+                ?.jsLogger
+                ?.warn(
+                    "[expo-track-player] Cannot update lock screen metadata - service not connected"
+                )
         }
     }
 }

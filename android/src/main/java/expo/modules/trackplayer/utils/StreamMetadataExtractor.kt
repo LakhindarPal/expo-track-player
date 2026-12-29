@@ -12,15 +12,36 @@ internal object StreamMetadataExtractor {
     private val IMAGE_EXTENSIONS = listOf(".jpg", ".jpeg", ".png", ".webp", ".gif", ".bmp")
 
     // Windows-1252 C1 control byte replacements for ISO-8859-1 decoded ICY strings
-    private val WINDOWS_1252_C1 = mapOf(
-        '\u0080' to '\u20AC', '\u0082' to '\u201A', '\u0083' to '\u0192', '\u0084' to '\u201E',
-        '\u0085' to '\u2026', '\u0086' to '\u2020', '\u0087' to '\u2021', '\u0088' to '\u02C6',
-        '\u0089' to '\u2030', '\u008A' to '\u0160', '\u008B' to '\u2039', '\u008C' to '\u0152',
-        '\u008E' to '\u017D', '\u0091' to '\u2018', '\u0092' to '\u2019', '\u0093' to '\u201C',
-        '\u0094' to '\u201D', '\u0095' to '\u2022', '\u0096' to '\u2013', '\u0097' to '\u2014',
-        '\u0098' to '\u02DC', '\u0099' to '\u2122', '\u009A' to '\u0161', '\u009B' to '\u203A',
-        '\u009C' to '\u0153', '\u009E' to '\u017E', '\u009F' to '\u0178',
-    )
+    private val WINDOWS_1252_C1 =
+        mapOf(
+            '\u0080' to '\u20AC',
+            '\u0082' to '\u201A',
+            '\u0083' to '\u0192',
+            '\u0084' to '\u201E',
+            '\u0085' to '\u2026',
+            '\u0086' to '\u2020',
+            '\u0087' to '\u2021',
+            '\u0088' to '\u02C6',
+            '\u0089' to '\u2030',
+            '\u008A' to '\u0160',
+            '\u008B' to '\u2039',
+            '\u008C' to '\u0152',
+            '\u008E' to '\u017D',
+            '\u0091' to '\u2018',
+            '\u0092' to '\u2019',
+            '\u0093' to '\u201C',
+            '\u0094' to '\u201D',
+            '\u0095' to '\u2022',
+            '\u0096' to '\u2013',
+            '\u0097' to '\u2014',
+            '\u0098' to '\u02DC',
+            '\u0099' to '\u2122',
+            '\u009A' to '\u0161',
+            '\u009B' to '\u203A',
+            '\u009C' to '\u0153',
+            '\u009E' to '\u017E',
+            '\u009F' to '\u0178',
+        )
 
     fun extract(metadata: Metadata): IcyMetadataRecord? {
         val builder = MediaMetadata.Builder()
@@ -49,10 +70,16 @@ internal object StreamMetadataExtractor {
         }
 
         val album = built.albumTitle?.toString()?.let(::repairWindows1252)
-        val artwork = built.artworkUri?.toString()
-            ?: icyUrl?.takeIf(::looksLikeImageUrl)
+        val artwork = built.artworkUri?.toString() ?: icyUrl?.takeIf(::looksLikeImageUrl)
 
-        if (title == null && artist == null && album == null && artwork == null && icyUrl == null && rawPayload == null) {
+        if (
+            title == null &&
+                artist == null &&
+                album == null &&
+                artwork == null &&
+                icyUrl == null &&
+                rawPayload == null
+        ) {
             return null
         }
 

@@ -22,6 +22,8 @@ import expo.modules.trackplayer.service.TrackPlayerService.Companion.ACTION_PREV
 import expo.modules.trackplayer.service.TrackPlayerService.Companion.ACTION_SEEK_BACKWARD
 import expo.modules.trackplayer.service.TrackPlayerService.Companion.ACTION_SEEK_FORWARD
 import expo.modules.trackplayer.service.TrackPlayerService.Companion.CHANNEL_ID
+import java.net.HttpURLConnection
+import java.net.URL
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -29,13 +31,9 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
-import java.net.HttpURLConnection
-import java.net.URL
 
 @OptIn(UnstableApi::class)
-class MediaNotificationProvider(
-    private val service: TrackPlayerService,
-) {
+class MediaNotificationProvider(private val service: TrackPlayerService) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var currentArtworkUrl: String? = null
     private var currentArtwork: Bitmap? = null
@@ -54,7 +52,7 @@ class MediaNotificationProvider(
                         CHANNEL_ID,
                         "Playback Controls",
                         NotificationManager.IMPORTANCE_LOW,
-                    ),
+                    )
                 )
             }
         }
@@ -82,15 +80,18 @@ class MediaNotificationProvider(
                 service.startForeground(notificationId, notification)
             }
         } catch (e: Exception) {
-            service.appContext?.jsLogger?.error(
-                "[expo-track-player] Failed to promote TrackPlayerService to foreground",
-                e,
-            )
+            service.appContext
+                ?.jsLogger
+                ?.error(
+                    "[expo-track-player] Failed to promote TrackPlayerService to foreground",
+                    e,
+                )
         }
     }
 
     private fun buildContentIntent(): PendingIntent? {
-        val appIntent = service.packageManager.getLaunchIntentForPackage(service.packageName) ?: return null
+        val appIntent =
+            service.packageManager.getLaunchIntentForPackage(service.packageName) ?: return null
         return PendingIntent.getActivity(
             service,
             0,
@@ -112,15 +113,16 @@ class MediaNotificationProvider(
     private fun buildNotification(): Notification? {
         val session = service.mediaSession ?: return null
 
-        val builder = NotificationCompat.Builder(service, CHANNEL_ID)
-            .setSmallIcon(androidx.media3.session.R.drawable.media3_icon_circular_play)
-            .setContentTitle(service.currentMetadata?.title ?: "\u200E")
-            .setContentText(service.currentMetadata?.artist)
-            .setSubText(service.currentMetadata?.album)
-            .setLargeIcon(currentArtwork)
-            .setContentIntent(buildContentIntent())
-            .setAutoCancel(false)
-            .setCategory(NotificationCompat.CATEGORY_TRANSPORT)
+        val builder =
+            NotificationCompat.Builder(service, CHANNEL_ID)
+                .setSmallIcon(androidx.media3.session.R.drawable.media3_icon_circular_play)
+                .setContentTitle(service.currentMetadata?.title ?: "\u200E")
+                .setContentText(service.currentMetadata?.artist)
+                .setSubText(service.currentMetadata?.album)
+                .setLargeIcon(currentArtwork)
+                .setContentIntent(buildContentIntent())
+                .setAutoCancel(false)
+                .setCategory(NotificationCompat.CATEGORY_TRANSPORT)
 
         val style = MediaStyleNotificationHelper.MediaStyle(session)
 
@@ -129,13 +131,15 @@ class MediaNotificationProvider(
             var currentIndex = 0
             val caps = service.currentOptions?.capabilities.orEmpty()
 
-            if (caps.contains("previous") && service.currentPlayable?.supportsPreviousTrack == true) {
+            if (
+                caps.contains("previous") && service.currentPlayable?.supportsPreviousTrack == true
+            ) {
                 builder.addAction(
                     NotificationCompat.Action(
                         androidx.media3.session.R.drawable.media3_icon_previous,
                         "Previous Track",
                         buildActionPendingIntent(ACTION_PREVIOUS_TRACK),
-                    ),
+                    )
                 )
                 compactViewIndices.add(currentIndex++)
             } else if (caps.contains("jump-backward")) {
@@ -144,7 +148,7 @@ class MediaNotificationProvider(
                         androidx.media3.session.R.drawable.media3_icon_skip_back,
                         "Seek Backward",
                         buildActionPendingIntent(ACTION_SEEK_BACKWARD),
-                    ),
+                    )
                 )
                 compactViewIndices.add(currentIndex++)
             }
@@ -157,8 +161,10 @@ class MediaNotificationProvider(
                         androidx.media3.session.R.drawable.media3_icon_play
                     },
                     if (session.player.isPlaying) "Pause" else "Play",
-                    buildActionPendingIntent(if (session.player.isPlaying) ACTION_PAUSE else ACTION_PLAY),
-                ),
+                    buildActionPendingIntent(
+                        if (session.player.isPlaying) ACTION_PAUSE else ACTION_PLAY
+                    ),
+                )
             )
             compactViewIndices.add(currentIndex++)
 
@@ -168,7 +174,7 @@ class MediaNotificationProvider(
                         androidx.media3.session.R.drawable.media3_icon_next,
                         "Next Track",
                         buildActionPendingIntent(ACTION_NEXT_TRACK),
-                    ),
+                    )
                 )
                 compactViewIndices.add(currentIndex)
             } else if (caps.contains("jump-forward")) {
@@ -177,7 +183,7 @@ class MediaNotificationProvider(
                         androidx.media3.session.R.drawable.media3_icon_skip_forward,
                         "Seek Forward",
                         buildActionPendingIntent(ACTION_SEEK_FORWARD),
-                    ),
+                    )
                 )
                 compactViewIndices.add(currentIndex)
             }
@@ -216,10 +222,12 @@ class MediaNotificationProvider(
                     service.startForeground(notificationId, notification)
                 }
             } catch (e: Exception) {
-                service.appContext?.jsLogger?.error(
-                    "[expo-track-player] Failed to start TrackPlayerService in foreground",
-                    e,
-                )
+                service.appContext
+                    ?.jsLogger
+                    ?.error(
+                        "[expo-track-player] Failed to start TrackPlayerService in foreground",
+                        e,
+                    )
             }
         } else {
             notificationManager.notify(notificationId, notification)
@@ -235,11 +243,12 @@ class MediaNotificationProvider(
             var connection: HttpURLConnection? = null
             try {
                 val url = URL(urlString)
-                connection = (url.openConnection() as? HttpURLConnection)?.apply {
-                    connectTimeout = 8_000
-                    readTimeout = 8_000
-                    instanceFollowRedirects = true
-                }
+                connection =
+                    (url.openConnection() as? HttpURLConnection)?.apply {
+                        connectTimeout = 8_000
+                        readTimeout = 8_000
+                        instanceFollowRedirects = true
+                    }
                 val bytes = (connection?.inputStream ?: url.openStream()).use { it.readBytes() }
                 if (!isActive) return@launch
                 val bitmap = decodeDownsampledBitmap(bytes, MAX_ARTWORK_PX)
@@ -262,7 +271,9 @@ class MediaNotificationProvider(
         if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
 
         var sampleSize = 1
-        while (bounds.outWidth / sampleSize > maxSizePx || bounds.outHeight / sampleSize > maxSizePx) {
+        while (
+            bounds.outWidth / sampleSize > maxSizePx || bounds.outHeight / sampleSize > maxSizePx
+        ) {
             sampleSize *= 2
         }
         val decodeOptions = BitmapFactory.Options().apply { inSampleSize = sampleSize }

@@ -13,11 +13,12 @@ import expo.modules.trackplayer.models.AudioSource
 @UnstableApi
 class TrackMediaSourceFactory(
     context: Context,
-    baseDataSourceFactory: DataSource.Factory
+    baseDataSourceFactory: DataSource.Factory,
 ) : MediaSource.Factory {
 
-    private val delegateFactory = DefaultMediaSourceFactory(context)
-        .setDataSourceFactory(HeaderInjectingDataSourceFactory(baseDataSourceFactory))
+    private val delegateFactory =
+        DefaultMediaSourceFactory(context)
+            .setDataSourceFactory(HeaderInjectingDataSourceFactory(baseDataSourceFactory))
 
     override fun createMediaSource(mediaItem: MediaItem): MediaSource {
         val source = mediaItem.localConfiguration?.tag as? AudioSource

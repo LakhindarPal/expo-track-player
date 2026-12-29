@@ -208,19 +208,20 @@ function registerInternalListeners(): EventSubscription {
     const event = raw as InternalTrackChangeEvent;
     const previousIndex = store.getNowPlayingSnapshot();
     const queue = store.getQueueSnapshot();
-    store.updateNowPlaying(event.track);
+    const reason = (event.reason as TrackChangedReason) ?? "completed";
+    store.updateNowPlaying(event.track, reason !== "moved");
     emit(Event.TrackChanged, {
       previousIndex,
       previousTrack: previousIndex >= 0 ? (queue[previousIndex] ?? null) : null,
       currentIndex: event.track,
       currentTrack: event.track >= 0 ? (queue[event.track] ?? null) : null,
-      reason: (event.reason as TrackChangedReason) ?? "completed",
+      reason,
     });
   });
 
   on(INTERNAL_QUEUE_CHANGED, (raw) => {
     const event = raw as InternalQueueChangeEvent;
-    store.updateQueue(event.tracks, event.playbackOrder);
+    store.updateQueue(event.tracks, event.playbackOrder, event.currentIndex);
     emit(Event.QueueChanged, {
       queue: event.tracks,
       playbackOrder: event.playbackOrder ?? [],
@@ -242,7 +243,11 @@ function registerInternalListeners(): EventSubscription {
   on(INTERNAL_PLAYBACK_SPEED_CHANGED, (raw) =>
     store.updatePlaybackSpeed((raw as InternalPlaybackSpeedChangeEvent).speed),
   );
-  on(INTERNAL_METADATA_CHANGED, (raw) => emit(Event.MetadataChanged, raw as MetadataChangedEvent));
+  on(INTERNAL_METADATA_CHANGED, (raw) => {
+    const evt = raw as MetadataChangedEvent;
+    store.updateActiveMetadata(evt.metadata);
+    emit(Event.MetadataChanged, evt);
+  });
   on(INTERNAL_ICY_METADATA_RECEIVED, (raw) =>
     emit(Event.IcyMetadataReceived, raw as IcyMetadataEvent),
   );

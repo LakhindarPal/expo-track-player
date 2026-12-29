@@ -30,7 +30,12 @@ import expo.modules.trackplayer.utils.buildBasicMediaSession
 import java.lang.ref.WeakReference
 import java.util.Random
 
-private enum class PlayerMutation { NONE, NEXT, PREVIOUS, SKIP_TO, REMOVE, REPLACE, MOVE }
+private enum class PlayerMutation {
+    NONE,
+    NEXT,
+    PREVIOUS,
+    SKIP_TO,
+}
 
 @UnstableApi
 class AudioPlaylist(
@@ -44,34 +49,41 @@ class AudioPlaylist(
 
     private val mediaSourceFactory = TrackMediaSourceFactory(context, dataSourceFactory)
 
-    // Share one DefaultPreloadManager.Builder between PreloadManager and ExoPlayer (required by Media3).
-    private val preloadManagerBuilder = DefaultPreloadManager.Builder(
-        context,
-        TargetPreloadStatusControl<Int, DefaultPreloadManager.PreloadStatus> { _ ->
-            DefaultPreloadManager.PreloadStatus.specifiedRangeLoaded(AutoplayManager.PRELOAD_DURATION_MS)
-        },
-    )
+    // Share one DefaultPreloadManager.Builder between PreloadManager and ExoPlayer (required by
+    // Media3).
+    private val preloadManagerBuilder =
+        DefaultPreloadManager.Builder(
+            context,
+            TargetPreloadStatusControl<Int, DefaultPreloadManager.PreloadStatus> { _ ->
+                DefaultPreloadManager.PreloadStatus.specifiedRangeLoaded(
+                    AutoplayManager.PRELOAD_DURATION_MS
+                )
+            },
+        )
 
     private val preloadManager: DefaultPreloadManager = preloadManagerBuilder.build()
 
-    override val player: ExoPlayer = preloadManagerBuilder.buildExoPlayer(
-        ExoPlayer.Builder(context)
-            .setLooper(context.mainLooper)
-            .setMediaSourceFactory(mediaSourceFactory)
-            .setAudioAttributes(
-                AudioAttributes.Builder()
-                    .setUsage(C.USAGE_MEDIA)
-                    .setContentType(
-                        if (options?.contentType == "speech") C.AUDIO_CONTENT_TYPE_SPEECH
-                        else C.AUDIO_CONTENT_TYPE_MUSIC,
+    override val player: ExoPlayer =
+        preloadManagerBuilder
+            .buildExoPlayer(
+                ExoPlayer.Builder(context)
+                    .setLooper(context.mainLooper)
+                    .setMediaSourceFactory(mediaSourceFactory)
+                    .setAudioAttributes(
+                        AudioAttributes.Builder()
+                            .setUsage(C.USAGE_MEDIA)
+                            .setContentType(
+                                if (options?.contentType == "speech") C.AUDIO_CONTENT_TYPE_SPEECH
+                                else C.AUDIO_CONTENT_TYPE_MUSIC
+                            )
+                            .build(),
+                        options?.audioMixing != "mix",
                     )
-                    .build(),
-                options?.audioMixing != "mix",
+                    .setHandleAudioBecomingNoisy(options?.pauseOnDisconnect ?: true)
             )
-            .setHandleAudioBecomingNoisy(options?.pauseOnDisconnect ?: true),
-    ).apply {
-        preloadConfiguration = DEFAULT_PRELOAD_CONFIG
-    }
+            .apply {
+                preloadConfiguration = DEFAULT_PRELOAD_CONFIG
+            }
 
     private val logicalSources = mutableListOf<AudioSource>()
     private var createMediaItemForSource: ((AudioSource) -> MediaItem?)? = null
@@ -95,7 +107,10 @@ class AudioPlaylist(
     override val serviceConnection = AudioPlaybackServiceConnection(WeakReference(this), appContext)
 
     override val supportsNextTrack: Boolean
-        get() = player.hasNextMediaItem() || (currentLoopMode == LoopMode.AUTOPLAY && logicalSources.isNotEmpty())
+        get() =
+            player.hasNextMediaItem() ||
+                (currentLoopMode == LoopMode.AUTOPLAY && logicalSources.isNotEmpty())
+
     override val supportsPreviousTrack: Boolean
         get() = player.hasPreviousMediaItem() || logicalSources.isNotEmpty()
 
@@ -105,85 +120,105 @@ class AudioPlaylist(
     val isPlayingSnapshot: Boolean
         get() = reporter.isPlayingSnapshot
 
-    private val reporter: PlayerEventReporter = PlayerEventReporter(
-        player = player,
-        updateIntervalMs = updateInterval.toLong(),
-        emitEvent = emitEvent,
-        onProgressTick = { posMs, durMs, isPlaying ->
-            if (currentLoopMode == LoopMode.AUTOPLAY) {
-                autoplayManager.onProgress(posMs, durMs, isPlaying, player)
-            }
-        },
-        onMediaItemTransition = ::handleMediaItemTransition,
-        onPlaybackEnded = ::handlePlaybackEnded,
-        onPlayingStarted = {
-            playbackSessionActive = true
-            evaluateAutoplay()
-        },
-        onMetadata = { meta ->
-            StreamMetadataExtractor.extract(meta)?.let { icyMetadataManager.onMetadataReceived(it, metadata) }
-        },
-        onShuffleChanged = { enabled ->
-            emitEvent(
-                "shuffleModeChanged",
-                mapOf("isShuffleEnabled" to enabled, "playbackOrder" to getPlaybackOrderSnapshot()),
-            )
-        },
-    )
-
-    private val autoplayManager: AutoplayManager = AutoplayManager(
-        preloadManager = preloadManager,
-        createMediaItem = { createMediaItemForSource?.invoke(it) },
-        emitEvent = emitEvent,
-        onPromoteToQueue = { source, _, alreadyStaged ->
-            logicalSources.add(source)
-            autoplayManager.bumpQueueVersion()
-            emitQueueChanged("autoplay")
-            if (alreadyStaged) {
-                val newIndex = logicalSources.lastIndex
-                previousMediaItemIndex = newIndex
-                previousMediaItemId = source.id ?: source.uri
-                emitTrackChanged(newIndex, "autoplay")
-                evaluateAutoplay()
-            } else {
-                pendingAutoplayTransitionIndex = logicalSources.lastIndex
-            }
-        },
-        onEmitBufferingForWait = { emitEvent("playbackStateChanged", mapOf("state" to "buffering")) },
-        onWaitEndedWithoutTrack = {
-            playbackSessionActive = false
-            reporter.emitIsPlayingIfChanged(false)
-            emitEvent("playbackEnded", mapOf("track" to currentTrackIndex))
-            emitEvent("playbackStateChanged", mapOf("state" to "ended"))
-        },
-    )
-
-    private val icyMetadataManager = IcyMetadataManager().apply {
-        updateMetadataFromIcy = options?.updateMetadataFromIcy ?: false
-        setListener { record, merged ->
-            emitEvent(
-                "icyMetadataReceived",
-                mapOf(
-                    "title" to record.title,
-                    "artist" to record.artist,
-                    "album" to record.album,
-                    "artwork" to record.artwork,
-                    "url" to record.url,
-                    "raw" to record.raw,
-                ),
-            )
-            if (merged != null) {
-                metadata = merged
-                if (isActiveForLockScreen) {
-                    serviceConnection.playbackServiceBinder?.service?.setPlayableMetadata(this@AudioPlaylist, merged)
+    private val reporter: PlayerEventReporter =
+        PlayerEventReporter(
+            player = player,
+            updateIntervalMs = updateInterval.toLong(),
+            emitEvent = emitEvent,
+            onProgressTick = { posMs, durMs, isPlaying ->
+                if (currentLoopMode == LoopMode.AUTOPLAY) {
+                    autoplayManager.onProgress(posMs, durMs, isPlaying, player)
                 }
+            },
+            onMediaItemTransition = ::handleMediaItemTransition,
+            onPlaybackEnded = ::handlePlaybackEnded,
+            onPlayingStarted = {
+                playbackSessionActive = true
+                evaluateAutoplay()
+            },
+            onMetadata = { meta ->
+                StreamMetadataExtractor.extract(meta)?.let {
+                    icyMetadataManager.onMetadataReceived(it, metadata)
+                }
+            },
+            onShuffleChanged = { enabled ->
                 emitEvent(
-                    "metadataChanged",
-                    mapOf("metadata" to mapOf("title" to merged.title, "artist" to merged.artist, "album" to merged.album, "artwork" to merged.artwork)),
+                    "shuffleModeChanged",
+                    mapOf(
+                        "isShuffleEnabled" to enabled,
+                        "playbackOrder" to getPlaybackOrderSnapshot(),
+                    ),
                 )
+            },
+        )
+
+    private val autoplayManager: AutoplayManager =
+        AutoplayManager(
+            preloadManager = preloadManager,
+            createMediaItem = { createMediaItemForSource?.invoke(it) },
+            emitEvent = emitEvent,
+            onPromoteToQueue = { source, _, alreadyStaged ->
+                logicalSources.add(source)
+                autoplayManager.bumpQueueVersion()
+                emitQueueChanged("autoplay")
+                if (alreadyStaged) {
+                    val newIndex = logicalSources.lastIndex
+                    previousMediaItemIndex = newIndex
+                    previousMediaItemId = source.id ?: source.uri
+                    emitTrackChanged(newIndex, "autoplay")
+                    evaluateAutoplay()
+                } else {
+                    pendingAutoplayTransitionIndex = logicalSources.lastIndex
+                }
+            },
+            onEmitBufferingForWait = {
+                emitEvent("playbackStateChanged", mapOf("state" to "buffering"))
+            },
+            onWaitEndedWithoutTrack = {
+                playbackSessionActive = false
+                reporter.emitIsPlayingIfChanged(false)
+                emitEvent("playbackEnded", mapOf("track" to currentTrackIndex))
+                emitEvent("playbackStateChanged", mapOf("state" to "ended"))
+            },
+        )
+
+    private val icyMetadataManager =
+        IcyMetadataManager().apply {
+            updateMetadataFromIcy = options?.updateMetadataFromIcy ?: false
+            setListener { record, merged ->
+                emitEvent(
+                    "icyMetadataReceived",
+                    mapOf(
+                        "title" to record.title,
+                        "artist" to record.artist,
+                        "album" to record.album,
+                        "artwork" to record.artwork,
+                        "url" to record.url,
+                        "raw" to record.raw,
+                    ),
+                )
+                if (merged != null) {
+                    metadata = merged
+                    if (isActiveForLockScreen) {
+                        serviceConnection.playbackServiceBinder
+                            ?.service
+                            ?.setPlayableMetadata(this@AudioPlaylist, merged)
+                    }
+                    emitEvent(
+                        "metadataChanged",
+                        mapOf(
+                            "metadata" to
+                                mapOf(
+                                    "title" to merged.title,
+                                    "artist" to merged.artist,
+                                    "album" to merged.album,
+                                    "artwork" to merged.artwork,
+                                )
+                        ),
+                    )
+                }
             }
         }
-    }
 
     init {
         reporter.install()
@@ -228,7 +263,11 @@ class AudioPlaylist(
     }
 
     fun next() {
-        if (currentLoopMode == LoopMode.AUTOPLAY && isLastInPlaybackOrder() && autoplayManager.onManualNext(player)) {
+        if (
+            currentLoopMode == LoopMode.AUTOPLAY &&
+                isLastInPlaybackOrder() &&
+                autoplayManager.onManualNext(player)
+        ) {
             return
         }
         mutationContext = PlayerMutation.NEXT
@@ -242,6 +281,7 @@ class AudioPlaylist(
     }
 
     override fun nextTrack() = next()
+
     override fun previousTrack() = previous()
 
     fun skipTo(index: Int) {
@@ -259,11 +299,13 @@ class AudioPlaylist(
             val previous = currentLoopMode
             currentLoopMode = value
             if (value != LoopMode.AUTOPLAY) autoplayManager.cancel(player)
-            player.repeatMode = when (value) {
-                LoopMode.TRACK -> Player.REPEAT_MODE_ONE
-                LoopMode.QUEUE -> Player.REPEAT_MODE_ALL
-                LoopMode.NONE, LoopMode.AUTOPLAY -> Player.REPEAT_MODE_OFF
-            }
+            player.repeatMode =
+                when (value) {
+                    LoopMode.TRACK -> Player.REPEAT_MODE_ONE
+                    LoopMode.QUEUE -> Player.REPEAT_MODE_ALL
+                    LoopMode.NONE,
+                    LoopMode.AUTOPLAY -> Player.REPEAT_MODE_OFF
+                }
             emitEvent("repeatModeChanged", mapOf("repeatMode" to value.value))
             if (value == LoopMode.AUTOPLAY && previous != LoopMode.AUTOPLAY) evaluateAutoplay()
         }
@@ -295,13 +337,15 @@ class AudioPlaylist(
         withQueueMutation {
             autoplayManager.cancel(player)
             val valid = order?.filter { it in 0 until count }?.distinct()
-            val newOrder = if (valid != null && valid.size == count && order.size == count) {
-                valid.toIntArray()
-            } else {
-                val currentIdx = player.currentMediaItemIndex
-                val remaining = (0 until count).filter { it != currentIdx }.shuffled()
-                (if (currentIdx in 0 until count) listOf(currentIdx) + remaining else remaining).toIntArray()
-            }
+            val newOrder =
+                if (valid != null && valid.size == count && order.size == count) {
+                    valid.toIntArray()
+                } else {
+                    val currentIdx = player.currentMediaItemIndex
+                    val remaining = (0 until count).filter { it != currentIdx }.shuffled()
+                    (if (currentIdx in 0 until count) listOf(currentIdx) + remaining else remaining)
+                        .toIntArray()
+                }
             player.setShuffleOrder(ShuffleOrder.DefaultShuffleOrder(newOrder, Random().nextLong()))
             player.shuffleModeEnabled = true
             autoplayManager.bumpQueueVersion()
@@ -318,15 +362,22 @@ class AudioPlaylist(
 
     fun insertTracks(index: Int, sources: List<AudioSource>, reason: String = "insert") {
         if (sources.isEmpty()) return
-        withQueueMutation {
+        withQueueMutation(suppressTransition = true) {
             autoplayManager.cancel(player)
             val target = index.coerceIn(0, logicalSources.size)
             val items = sources.mapNotNull { createMediaItemForSource?.invoke(it) }
             if (items.isEmpty()) return@withQueueMutation
             val wasEmpty = logicalSources.isEmpty()
-            logicalSources.addAll(target, items.mapNotNull { it.localConfiguration?.tag as? AudioSource })
+            logicalSources.addAll(
+                target,
+                items.mapNotNull { it.localConfiguration?.tag as? AudioSource },
+            )
             player.addMediaItems(target, items)
-            if (wasEmpty || player.playbackState == Player.STATE_IDLE || player.playbackState == Player.STATE_ENDED) {
+            if (
+                wasEmpty ||
+                    player.playbackState == Player.STATE_IDLE ||
+                    player.playbackState == Player.STATE_ENDED
+            ) {
                 player.prepare()
             }
             autoplayManager.bumpQueueVersion()
@@ -335,8 +386,10 @@ class AudioPlaylist(
                 previousMediaItemIndex = 0
                 previousMediaItemId = logicalSources[0].id ?: logicalSources[0].uri
                 emitTrackChanged(0, "skipped-to")
+                evaluateAutoplay()
+            } else {
+                syncActiveTrackAfterMutation("moved")
             }
-            evaluateAutoplay()
         }
     }
 
@@ -345,7 +398,6 @@ class AudioPlaylist(
         val safeTo = toIndex.coerceAtMost(logicalSources.size)
         withQueueMutation(suppressTransition = true) {
             autoplayManager.cancel(player)
-            mutationContext = PlayerMutation.REMOVE
             logicalSources.subList(fromIndex, safeTo).clear()
             player.removeMediaItems(fromIndex, safeTo)
             autoplayManager.bumpQueueVersion()
@@ -359,21 +411,27 @@ class AudioPlaylist(
         val safeTo = toIndex.coerceAtMost(logicalSources.size)
         withQueueMutation(suppressTransition = true) {
             autoplayManager.cancel(player)
-            mutationContext = PlayerMutation.REPLACE
+            val replacedCurrent = previousMediaItemIndex in fromIndex until safeTo
             val items = newSources.mapNotNull { createMediaItemForSource?.invoke(it) }
             logicalSources.subList(fromIndex, safeTo).clear()
-            logicalSources.addAll(fromIndex, items.mapNotNull { it.localConfiguration?.tag as? AudioSource })
+            logicalSources.addAll(
+                fromIndex,
+                items.mapNotNull { it.localConfiguration?.tag as? AudioSource },
+            )
             player.replaceMediaItems(fromIndex, safeTo, items)
-            if (player.playbackState == Player.STATE_IDLE || player.playbackState == Player.STATE_ENDED) {
+            if (
+                player.playbackState == Player.STATE_IDLE ||
+                    player.playbackState == Player.STATE_ENDED
+            ) {
                 player.prepare()
             }
             autoplayManager.bumpQueueVersion()
             emitQueueChanged("replace")
-            syncActiveTrackAfterMutation("replaced")
+            syncActiveTrackAfterMutation("replaced", forceEmit = replacedCurrent)
         }
     }
 
-    private fun syncActiveTrackAfterMutation(reason: String) {
+    private fun syncActiveTrackAfterMutation(reason: String, forceEmit: Boolean = false) {
         if (logicalSources.isEmpty()) {
             resetActiveTrack()
             reporter.sendProgressUpdate()
@@ -381,14 +439,21 @@ class AudioPlaylist(
         }
         val newIdx = player.currentMediaItemIndex.takeIf { it in logicalSources.indices } ?: 0
         val newId = logicalSources.getOrNull(newIdx)?.let { it.id ?: it.uri }
-        val activeChanged = newIdx != previousMediaItemIndex || newId != previousMediaItemId
+        val activeChanged =
+            forceEmit || newIdx != previousMediaItemIndex || newId != previousMediaItemId
         if (activeChanged) {
             previousMediaItemIndex = newIdx
             previousMediaItemId = newId
-            // If removing/replacing the active item dropped ExoPlayer to STATE_ENDED, seek to the
-            // fallback track so its duration/position reset and pressing play works immediately.
-            if (player.playbackState == Player.STATE_ENDED) {
+            // If removing/replacing the active item dropped ExoPlayer to STATE_ENDED or STATE_IDLE
+            // (e.g. after an error), seek to the fallback track so duration/position reset cleanly.
+            if (
+                player.playbackState == Player.STATE_ENDED ||
+                    player.playbackState == Player.STATE_IDLE
+            ) {
                 player.seekToDefaultPosition(newIdx)
+                if (player.playbackState == Player.STATE_IDLE) {
+                    player.prepare()
+                }
             }
             emitTrackChanged(newIdx, reason)
             reporter.sendProgressUpdate()
@@ -400,14 +465,13 @@ class AudioPlaylist(
         if (fromIndex !in logicalSources.indices) return
         val target = toIndex.coerceIn(0, logicalSources.lastIndex)
         if (fromIndex == target) return
-        withQueueMutation {
+        withQueueMutation(suppressTransition = true) {
             autoplayManager.cancel(player)
-            mutationContext = PlayerMutation.MOVE
             logicalSources.add(target, logicalSources.removeAt(fromIndex))
             player.moveMediaItem(fromIndex, target)
             autoplayManager.bumpQueueVersion()
             emitQueueChanged("move")
-            evaluateAutoplay()
+            syncActiveTrackAfterMutation("moved")
         }
     }
 
@@ -416,24 +480,31 @@ class AudioPlaylist(
             autoplayManager.cancel(player)
             val items = sources.mapNotNull { createMediaItemForSource?.invoke(it) }
             val validSources = items.mapNotNull { it.localConfiguration?.tag as? AudioSource }
-            val reason = if (validSources.isEmpty()) "clear" else if (logicalSources.isEmpty()) "add" else "replace"
+            val reason =
+                if (validSources.isEmpty()) "clear"
+                else if (logicalSources.isEmpty()) "add" else "replace"
             logicalSources.clear()
             logicalSources.addAll(validSources)
-            // Flush any previously preloaded periods and audio renderer buffers before installing the new queue.
+            // Flush any previously preloaded periods and audio renderer buffers before installing
+            // the new queue.
             player.stop()
             player.clearMediaItems()
             player.setMediaItems(items, true)
             autoplayManager.bumpQueueVersion()
             if (validSources.isNotEmpty()) {
                 player.prepare()
-                previousMediaItemIndex = 0
-                previousMediaItemId = validSources[0].id ?: validSources[0].uri
-                emitQueueChanged(reason)
-                emitTrackChanged(0, "skipped-to")
+                // Media3's setMediaItems(..., resetPosition = true) selects
+                // getFirstWindowIndex(true) when shuffled.
+                val startIndex =
+                    player.currentMediaItemIndex.takeIf { it in validSources.indices } ?: 0
+                previousMediaItemIndex = startIndex
+                previousMediaItemId = validSources[startIndex].id ?: validSources[startIndex].uri
+                emitQueueChanged(reason, currentIndexOverride = startIndex)
+                emitTrackChanged(startIndex, "skipped-to")
                 evaluateAutoplay()
             } else {
                 resetActiveTrack()
-                emitQueueChanged("clear")
+                emitQueueChanged("clear", currentIndexOverride = -1)
             }
         }
     }
@@ -496,7 +567,10 @@ class AudioPlaylist(
             return
         }
         val newPlayerIndex = player.currentMediaItemIndex
-        if (autoplayManager.isStagedItem(newPlayerIndex) || autoplayManager.isStagedMediaItem(mediaItem)) {
+        if (
+            autoplayManager.isStagedItem(newPlayerIndex) ||
+                autoplayManager.isStagedMediaItem(mediaItem)
+        ) {
             icyMetadataManager.reset()
             autoplayManager.onStagedItemTransitioned()
             mutationContext = PlayerMutation.NONE
@@ -504,28 +578,29 @@ class AudioPlaylist(
         }
 
         val currentIndex = newPlayerIndex.takeIf { it in logicalSources.indices } ?: -1
-        val currentId = logicalSources.getOrNull(currentIndex)?.id ?: mediaItem?.localConfiguration?.uri?.toString()
+        val currentId =
+            logicalSources.getOrNull(currentIndex)?.id
+                ?: mediaItem?.localConfiguration?.uri?.toString()
         if (currentIndex != previousMediaItemIndex || currentId != previousMediaItemId) {
             icyMetadataManager.reset()
-            val reasonStr = when {
-                pendingAutoplayTransitionIndex != C.INDEX_UNSET && currentIndex == pendingAutoplayTransitionIndex -> {
-                    pendingAutoplayTransitionIndex = C.INDEX_UNSET
-                    "autoplay"
+            val reasonStr =
+                when {
+                    pendingAutoplayTransitionIndex != C.INDEX_UNSET &&
+                        currentIndex == pendingAutoplayTransitionIndex -> {
+                        pendingAutoplayTransitionIndex = C.INDEX_UNSET
+                        "autoplay"
+                    }
+                    reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO -> "completed"
+                    reason == Player.MEDIA_ITEM_TRANSITION_REASON_REPEAT -> "repeated"
+                    reason == Player.MEDIA_ITEM_TRANSITION_REASON_SEEK ->
+                        when (mutationContext) {
+                            PlayerMutation.NEXT -> "skipped-next"
+                            PlayerMutation.PREVIOUS -> "skipped-previous"
+                            else -> "skipped-to"
+                        }
+                    reason == Player.MEDIA_ITEM_TRANSITION_REASON_PLAYLIST_CHANGED -> "removed"
+                    else -> "completed"
                 }
-                reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO -> "completed"
-                reason == Player.MEDIA_ITEM_TRANSITION_REASON_REPEAT -> "repeated"
-                reason == Player.MEDIA_ITEM_TRANSITION_REASON_SEEK -> when (mutationContext) {
-                    PlayerMutation.NEXT -> "skipped-next"
-                    PlayerMutation.PREVIOUS -> "skipped-previous"
-                    else -> "skipped-to"
-                }
-                reason == Player.MEDIA_ITEM_TRANSITION_REASON_PLAYLIST_CHANGED -> when (mutationContext) {
-                    PlayerMutation.REPLACE -> "replaced"
-                    PlayerMutation.MOVE -> "moved"
-                    else -> "removed"
-                }
-                else -> "completed"
-            }
             previousMediaItemIndex = currentIndex
             previousMediaItemId = currentId
             if (currentIndex >= 0) {
@@ -541,7 +616,8 @@ class AudioPlaylist(
 
     private fun handlePlaybackEnded() {
         if (!playbackSessionActive || suppressPlaybackEnded || logicalSources.isEmpty()) return
-        if (currentLoopMode == LoopMode.AUTOPLAY && autoplayManager.onQueueEndedFallback(player)) return
+        if (currentLoopMode == LoopMode.AUTOPLAY && autoplayManager.onQueueEndedFallback(player))
+            return
         playbackSessionActive = false
         emitEvent("playbackEnded", mapOf("track" to currentTrackIndex))
     }
@@ -550,7 +626,8 @@ class AudioPlaylist(
         val idx = player.currentMediaItemIndex
         val timeline = player.currentTimeline
         if (timeline.isEmpty || idx !in logicalSources.indices) return false
-        val next = timeline.getNextWindowIndex(idx, Player.REPEAT_MODE_OFF, player.shuffleModeEnabled)
+        val next =
+            timeline.getNextWindowIndex(idx, Player.REPEAT_MODE_OFF, player.shuffleModeEnabled)
         return next == C.INDEX_UNSET || autoplayManager.isStagedItem(next)
     }
 
@@ -575,7 +652,8 @@ class AudioPlaylist(
         val previousSuppressTransition = suppressTrackTransition
         suppressPlaybackEnded = true
         suppressTrackTransition = suppressTransition
-        // Disable background preloading during timeline mutations to prevent orphaned periods playing old audio.
+        // Disable background preloading during timeline mutations to prevent orphaned periods
+        // playing old audio.
         player.preloadConfiguration = ExoPlayer.PreloadConfiguration.DEFAULT
         try {
             action()
@@ -593,27 +671,48 @@ class AudioPlaylist(
         return buildList {
             var windowIndex = timeline.getFirstWindowIndex(player.shuffleModeEnabled)
             while (windowIndex != C.INDEX_UNSET) {
-                if (windowIndex in logicalSources.indices && !autoplayManager.isStagedItem(windowIndex)) {
+                if (
+                    windowIndex in logicalSources.indices &&
+                        !autoplayManager.isStagedItem(windowIndex)
+                ) {
                     add(windowIndex)
                 }
-                windowIndex = timeline.getNextWindowIndex(windowIndex, Player.REPEAT_MODE_OFF, player.shuffleModeEnabled)
+                windowIndex =
+                    timeline.getNextWindowIndex(
+                        windowIndex,
+                        Player.REPEAT_MODE_OFF,
+                        player.shuffleModeEnabled,
+                    )
             }
         }
     }
 
-    private fun emitQueueChanged(reason: String) {
+    private fun emitQueueChanged(reason: String, currentIndexOverride: Int? = null) {
+        val activeIdx =
+            currentIndexOverride
+                ?: if (logicalSources.isEmpty()) -1
+                else player.currentMediaItemIndex.takeIf { it in logicalSources.indices } ?: 0
         emitEvent(
             "queueChanged",
             mapOf(
-                "tracks" to logicalSources.map {
-                    mapOf(
-                        "id" to it.id, "uri" to it.uri, "headers" to it.headers,
-                        "title" to it.title, "artist" to it.artist, "album" to it.album,
-                        "artwork" to it.artwork, "duration" to it.duration,
-                        "isLive" to it.isLive, "mimeType" to it.mimeType, "extras" to it.extras,
-                    )
-                },
+                "tracks" to
+                    logicalSources.map {
+                        mapOf(
+                            "id" to it.id,
+                            "uri" to it.uri,
+                            "headers" to it.headers,
+                            "title" to it.title,
+                            "artist" to it.artist,
+                            "album" to it.album,
+                            "artwork" to it.artwork,
+                            "duration" to it.duration,
+                            "isLive" to it.isLive,
+                            "mimeType" to it.mimeType,
+                            "extras" to it.extras,
+                        )
+                    },
                 "playbackOrder" to getPlaybackOrderSnapshot(),
+                "currentIndex" to activeIdx,
                 "reason" to reason,
             ),
         )
@@ -629,7 +728,15 @@ class AudioPlaylist(
         }
         emitEvent(
             "metadataChanged",
-            mapOf("metadata" to mapOf("title" to trackMeta.title, "artist" to trackMeta.artist, "album" to trackMeta.album, "artwork" to trackMeta.artwork)),
+            mapOf(
+                "metadata" to
+                    mapOf(
+                        "title" to trackMeta.title,
+                        "artist" to trackMeta.artist,
+                        "album" to trackMeta.album,
+                        "artwork" to trackMeta.artwork,
+                    )
+            ),
         )
     }
 

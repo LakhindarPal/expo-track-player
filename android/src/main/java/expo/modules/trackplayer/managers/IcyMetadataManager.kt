@@ -14,17 +14,20 @@ internal class IcyMetadataManager {
     }
 
     fun onMetadataReceived(record: IcyMetadataRecord, currentMetadata: Metadata?) {
-        val signature = record.raw ?: "${record.title.orEmpty()}|${record.artist.orEmpty()}|${record.album.orEmpty()}|${record.url.orEmpty()}"
+        val signature =
+            record.raw
+                ?: "${record.title.orEmpty()}|${record.artist.orEmpty()}|${record.album.orEmpty()}|${record.url.orEmpty()}"
         if (signature == lastSignature) {
             return
         }
         lastSignature = signature
 
-        val merged = if (updateMetadataFromIcy) {
-            MetadataApplier.merge(currentMetadata, record)
-        } else {
-            null
-        }
+        val merged =
+            if (updateMetadataFromIcy) {
+                MetadataApplier.merge(currentMetadata, record)
+            } else {
+                null
+            }
         listener?.invoke(record, merged)
     }
 
