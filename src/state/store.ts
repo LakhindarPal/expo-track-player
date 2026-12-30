@@ -37,12 +37,33 @@ const createDefaultState = (): State => ({
 
 class TrackPlayerStore {
   private listeners = new Set<() => void>();
+  private sleepTimerTickListeners = new Set<() => void>();
+  private sleepTimerTickInterval: ReturnType<typeof setInterval> | null = null;
+  private sleepTimerNow = Date.now();
   private state: State = createDefaultState();
 
   subscribe = (listener: () => void) => {
     this.listeners.add(listener);
     return () => {
       this.listeners.delete(listener);
+    };
+  };
+
+  subscribeSleepTimerTick = (listener: () => void) => {
+    this.sleepTimerTickListeners.add(listener);
+    if (this.sleepTimerTickInterval === null) {
+      this.sleepTimerNow = Date.now();
+      this.sleepTimerTickInterval = setInterval(() => {
+        this.sleepTimerNow = Date.now();
+        this.sleepTimerTickListeners.forEach((cb) => cb());
+      }, 1000);
+    }
+    return () => {
+      this.sleepTimerTickListeners.delete(listener);
+      if (this.sleepTimerTickListeners.size === 0 && this.sleepTimerTickInterval !== null) {
+        clearInterval(this.sleepTimerTickInterval);
+        this.sleepTimerTickInterval = null;
+      }
     };
   };
 
@@ -65,6 +86,7 @@ class TrackPlayerStore {
 
   reset() {
     this.state = createDefaultState();
+    this.sleepTimerNow = Date.now();
     this.notify();
   }
 
@@ -201,6 +223,9 @@ class TrackPlayerStore {
     ) {
       return;
     }
+    if (next?.mode === "duration") {
+      this.sleepTimerNow = Date.now();
+    }
     this.state.sleepTimer = next;
     this.notify();
   }
@@ -221,6 +246,7 @@ class TrackPlayerStore {
   getShuffleModeSnapshot = () => this.state.shuffleMode;
   getRepeatModeSnapshot = () => this.state.repeatMode;
   getSleepTimerSnapshot = () => this.state.sleepTimer;
+  getSleepTimerNowSnapshot = () => this.sleepTimerNow;
   getAutoplayTrackSnapshot = () => this.state.autoplayTrack;
 }
 

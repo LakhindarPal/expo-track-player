@@ -209,6 +209,26 @@ describe("React Hooks Unit Tests (RNTL v14)", () => {
     jest.useRealTimers();
   });
 
+  test("useSleepTimer shows fresh remainingSeconds immediately when started after idle time", async () => {
+    jest.useFakeTimers();
+    const t0 = 1_000_000;
+    jest.setSystemTime(t0);
+    store.reset();
+
+    const { result, unmount } = await renderHook(() => useSleepTimer());
+    expect(result.current).toBeNull();
+
+    // Advance wall clock while idle (no timer active), then start a 10s duration timer
+    jest.setSystemTime(t0 + 30_000);
+    await act(async () => {
+      store.updateSleepTimer({ mode: "duration", endTimestamp: t0 + 40_000 });
+    });
+    expect(result.current).toEqual({ mode: "duration", remainingSeconds: 10 });
+
+    await unmount();
+    jest.useRealTimers();
+  });
+
   test("useAutoplayTrack reflects preloaded autoplay track and clears to null", async () => {
     const { result } = await renderHook(() => useAutoplayTrack());
     expect(result.current).toBeNull();
