@@ -346,9 +346,11 @@ export class WebTrackPlayer extends EventEmitter<InternalEventMap> {
   insertTracks(index: number, tracks: Track[]): void {
     const wasEmpty = this.queueOrder.tracks.length === 0;
     const previousIndex = this.queueOrder.currentIndex;
+    const insertAt = Math.max(0, Math.min(index, this.queueOrder.tracks.length));
     if (!this.queueOrder.insertTracks(index, tracks)) {
       return;
     }
+    this.cancelTrackSourceIfFrom(insertAt);
     this.autoplay.cancel();
     this.emitQueueChanged("insert");
     if (wasEmpty && this.queueOrder.currentIndex >= 0) {
@@ -373,10 +375,12 @@ export class WebTrackPlayer extends EventEmitter<InternalEventMap> {
   removeTracks(fromIndex: number, toIndex: number): void {
     const wasPlaying = this.playWhenReady;
     const previousIndex = this.queueOrder.currentIndex;
+    const safeFrom = Math.max(0, Math.min(fromIndex, this.queueOrder.tracks.length));
     const { changed, removedCurrent } = this.queueOrder.removeTracks(fromIndex, toIndex);
     if (!changed) {
       return;
     }
+    this.cancelTrackSourceIfFrom(safeFrom);
     this.autoplay.cancel();
     if (this.queueOrder.tracks.length === 0) {
       this.clearSleepTimer();
@@ -405,7 +409,12 @@ export class WebTrackPlayer extends EventEmitter<InternalEventMap> {
   replaceTracks(fromIndex: number, toIndex: number, tracks: Track[]): void {
     const wasPlaying = this.playWhenReady;
     const previousIndex = this.queueOrder.currentIndex;
-    const { replacedCurrent } = this.queueOrder.replaceTracks(fromIndex, toIndex, tracks);
+    const safeFrom = Math.max(0, Math.min(fromIndex, this.queueOrder.tracks.length));
+    const { changed, replacedCurrent } = this.queueOrder.replaceTracks(fromIndex, toIndex, tracks);
+    if (!changed) {
+      return;
+    }
+    this.cancelTrackSourceIfFrom(safeFrom);
     this.autoplay.cancel();
     if (this.queueOrder.tracks.length === 0) {
       this.clearSleepTimer();
@@ -451,6 +460,7 @@ export class WebTrackPlayer extends EventEmitter<InternalEventMap> {
     if (!this.queueOrder.moveTrack(fromIndex, toIndex)) {
       return;
     }
+    this.cancelTrackSourceIfInRange(Math.min(fromIndex, toIndex), Math.max(fromIndex, toIndex));
     this.autoplay.cancel();
     this.emitQueueChanged("move");
     if (this.queueOrder.currentIndex !== previousIndex && this.queueOrder.currentIndex >= 0) {
@@ -461,6 +471,9 @@ export class WebTrackPlayer extends EventEmitter<InternalEventMap> {
   }
 
   reshuffle(order?: number[]): void {
+    if (this.queueOrder.tracks.length === 0) {
+      return;
+    }
     this.queueOrder.reshuffle(order);
     this.afterQueueMutation("reshuffle");
     this.emit(INTERNAL_SHUFFLE_MODE_CHANGED, {
@@ -549,6 +562,20 @@ export class WebTrackPlayer extends EventEmitter<InternalEventMap> {
   private resetTrackSource(): void {
     this.trackSource.cancel();
     this.trackSource.resetAttemptState();
+  }
+
+  private cancelTrackSourceIfFrom(fromIndex: number): void {
+    const pending = this.trackSource.pending;
+    if (pending && pending.index >= fromIndex) {
+      this.resetTrackSource();
+    }
+  }
+
+  private cancelTrackSourceIfInRange(low: number, high: number): void {
+    const pending = this.trackSource.pending;
+    if (pending && pending.index >= low && pending.index <= high) {
+      this.resetTrackSource();
+    }
   }
 
   private requestProactiveRefreshIfNeeded(

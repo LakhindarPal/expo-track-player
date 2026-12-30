@@ -336,6 +336,8 @@ class AudioPlaylist: NSObject, LockScreenPlayable {
 
   func insertTracks(_ sources: [AudioSource], at index: Int) {
     guard !sources.isEmpty else { return }
+    let insertAt = max(0, min(index, queueManager.count))
+    cancelTrackSourceIfFrom(insertAt)
     autoplayManager.cancel(player: player)
     let wasEmpty = queueManager.isEmpty
     let previousIndex = queueManager.currentTrackIndex
@@ -357,6 +359,7 @@ class AudioPlaylist: NSObject, LockScreenPlayable {
 
   func removeTracks(from fromIndex: Int, to toIndex: Int) {
     guard fromIndex >= 0, toIndex > fromIndex, fromIndex < queueManager.count else { return }
+    cancelTrackSourceIfFrom(fromIndex)
     autoplayManager.cancel(player: player)
     let previousIndex = queueManager.currentTrackIndex
     let removedCurrent = previousIndex >= fromIndex && previousIndex < toIndex
@@ -373,6 +376,7 @@ class AudioPlaylist: NSObject, LockScreenPlayable {
 
   func replaceTracks(from fromIndex: Int, to toIndex: Int, with sources: [AudioSource]) {
     guard fromIndex >= 0, toIndex >= fromIndex, fromIndex <= queueManager.count else { return }
+    cancelTrackSourceIfFrom(fromIndex)
     autoplayManager.cancel(player: player)
     let previousIndex = queueManager.currentTrackIndex
     let replacedCurrent = previousIndex >= fromIndex && previousIndex < toIndex
@@ -419,6 +423,9 @@ class AudioPlaylist: NSObject, LockScreenPlayable {
 
   func move(from fromIndex: Int, to toIndex: Int) {
     guard queueManager.actualQueue.indices.contains(fromIndex) else { return }
+    let clampedTo = max(0, min(toIndex, queueManager.count - 1))
+    guard fromIndex != clampedTo else { return }
+    cancelTrackSourceIfInRange(min(fromIndex, clampedTo), max(fromIndex, clampedTo))
     autoplayManager.cancel(player: player)
     let previousIndex = queueManager.currentTrackIndex
     queueManager.move(from: fromIndex, to: toIndex)
@@ -484,6 +491,20 @@ class AudioPlaylist: NSObject, LockScreenPlayable {
 
   func resolveTrackSource(requestId: String, patch: TrackSourcePatch?) {
     trackSourceManager.resolve(requestId: requestId, patch: patch)
+  }
+
+  private func cancelTrackSourceIfFrom(_ fromIndex: Int) {
+    guard let pending = trackSourceManager.pending, pending.index >= fromIndex else { return }
+    trackSourceManager.cancel()
+    trackSourceManager.resetAttemptState()
+  }
+
+  private func cancelTrackSourceIfInRange(_ low: Int, _ high: Int) {
+    guard let pending = trackSourceManager.pending,
+          pending.index >= low,
+          pending.index <= high else { return }
+    trackSourceManager.cancel()
+    trackSourceManager.resetAttemptState()
   }
 
   func setSleepTimer(_ durationSeconds: Double) {

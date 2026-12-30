@@ -91,4 +91,29 @@ struct SleepTimerManagerTests {
     #expect(triggered == [.tracks])
     #expect(paused == 1)
   }
+
+  @Test("replacing or clearing tracks(1) resets pauseAtEnd to false")
+  func resetsPauseAtEndOnReplaceAndClear() {
+    var pauseAtEndHistory: [Bool] = []
+    let manager = SleepTimerManager(
+      onPause: {},
+      onPauseAtEndChanged: { pauseAtEndHistory.append($0) },
+      onStateChanged: { _ in },
+      onTriggered: { _ in },
+      schedule: { _, _ in {} }
+    )
+
+    manager.startTracks(1)
+    #expect(manager.shouldPauseAtEnd)
+
+    manager.startDuration(10.0)
+    #expect(!manager.shouldPauseAtEnd)
+
+    manager.startTracks(1)
+    #expect(manager.shouldPauseAtEnd)
+
+    manager.clear()
+    #expect(!manager.shouldPauseAtEnd)
+    #expect(pauseAtEndHistory == [true, false, true, false])
+  }
 }

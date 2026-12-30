@@ -1,6 +1,7 @@
 import * as fs from "fs";
 
 import { withAndroidAuto } from "../../plugin/src/withAndroidAuto";
+import { withCarPlay } from "../../plugin/src/withCarPlay";
 import withTrackPlayer from "../../plugin/src/withTrackPlayer";
 
 type MockConfig = Record<string, unknown>;
@@ -281,5 +282,45 @@ describe("withTrackPlayer Config Plugin", () => {
     const actions = service?.["intent-filter"]?.[0].action.map((a) => a.$["android:name"]) ?? [];
     expect(actions).not.toContain("android.media.browse.MediaBrowserService");
     expect(app["meta-data"]).toEqual([]);
+  });
+
+  test("withCarPlay is idempotent and preserves existing UIWindowSceneSessionRoleApplication", () => {
+    const existingWindowScene = [
+      {
+        UISceneClassName: "UIWindowScene",
+        UISceneConfigurationName: "Default Configuration",
+        UISceneDelegateClassName: "AppSceneDelegate",
+      },
+    ];
+    const initial = {
+      name: "TestApp",
+      slug: "test",
+      iosPlist: {
+        UIApplicationSceneManifest: {
+          UISceneConfigurations: {
+            UIWindowSceneSessionRoleApplication: existingWindowScene,
+          },
+        },
+      },
+    };
+
+    const once = withCarPlay(initial as never) as MockConfig;
+    const twice = withCarPlay(once as never) as MockConfig;
+    const entitlements = twice.entitlements as Record<string, unknown>;
+    const manifest = (
+      twice.iosPlist as {
+        UIApplicationSceneManifest: {
+          UISceneConfigurations: Record<string, unknown[]>;
+        };
+      }
+    ).UIApplicationSceneManifest;
+
+    expect(entitlements["com.apple.developer.carplay-audio"]).toBe(true);
+    expect(manifest.UISceneConfigurations.UIWindowSceneSessionRoleApplication).toEqual(
+      existingWindowScene,
+    );
+    expect(
+      manifest.UISceneConfigurations.CPTemplateApplicationSceneSessionRoleApplication,
+    ).toHaveLength(1);
   });
 });

@@ -138,6 +138,8 @@ describe("TrackPlayer API Detailed Methods & Edge Cases Unit Tests", () => {
     store.updateNowPlaying(2);
     store.updateIsPlaying(true);
     store.updateQueue([{ id: "1", uri: "a.mp3" }], [0]);
+    store.updateSleepTimer({ mode: "tracks", remainingTracks: 2 });
+    store.updateAutoplayTrack({ id: "auto", uri: "auto.mp3" });
 
     TrackPlayer.stop();
 
@@ -145,6 +147,8 @@ describe("TrackPlayer API Detailed Methods & Edge Cases Unit Tests", () => {
     expect(store.getNowPlayingSnapshot()).toBe(-1);
     expect(store.getIsPlayingSnapshot()).toBe(false);
     expect(store.getQueueSnapshot()).toEqual([]);
+    expect(store.getSleepTimerSnapshot()).toBeNull();
+    expect(store.getAutoplayTrackSnapshot()).toBeNull();
   });
 
   test("setVolume() clamps valid values, defers store update to native event, and warns on invalid inputs", () => {
@@ -319,12 +323,22 @@ describe("TrackPlayer API Detailed Methods & Edge Cases Unit Tests", () => {
     (ExpoTrackPlayerModule.clearSleepTimer as jest.Mock).mockClear();
     TrackPlayer.setSleepTimer({ duration: 0 });
     expect(store.getSleepTimerSnapshot()).toBeNull();
+    TrackPlayer.setSleepTimer({ duration: -5 });
+    TrackPlayer.setSleepTimer({ duration: Number.NaN });
     TrackPlayer.setSleepTimer({ duration: Infinity });
     TrackPlayer.setSleepTimer({ afterTracks: 0.5 });
+    TrackPlayer.setSleepTimer({ afterTracks: -1.5 });
     TrackPlayer.setSleepTimer({ afterTracks: NaN });
+    TrackPlayer.setSleepTimer({ afterTracks: "2" } as never);
+    TrackPlayer.setSleepTimer({ duration: "10" } as never);
     TrackPlayer.setSleepTimer({} as never);
     TrackPlayer.setSleepTimer({ duration: 10, afterTracks: 2 } as never);
-    expect(ExpoTrackPlayerModule.clearSleepTimer).toHaveBeenCalledTimes(6);
+    expect(ExpoTrackPlayerModule.clearSleepTimer).toHaveBeenCalledTimes(11);
+
+    (ExpoTrackPlayerModule.setSleepTimerTracks as jest.Mock).mockClear();
+    TrackPlayer.setSleepTimer({ afterTracks: 1.0 });
+    expect(ExpoTrackPlayerModule.setSleepTimerTracks).toHaveBeenCalledWith(1);
+    expect(store.getSleepTimerSnapshot()).toEqual({ mode: "tracks", remainingTracks: 1 });
 
     TrackPlayer.clearSleepTimer();
     expect(ExpoTrackPlayerModule.clearSleepTimer).toHaveBeenCalled();
@@ -479,6 +493,14 @@ describe("TrackPlayer API Detailed Methods & Edge Cases Unit Tests", () => {
     subBad.remove();
     subGood.remove();
     subAuto.remove();
+
+    // Unsubscribed listener stops receiving further callbacks
+    const onErrorAfterRemove = onError.mock.calls.length;
+    handlers.get(INTERNAL_STATE_CHANGED)?.({
+      state: PlaybackState.Error,
+      error: "after unsubscribe",
+    });
+    expect(onError).toHaveBeenCalledTimes(onErrorAfterRemove);
     consoleErrorSpy.mockRestore();
   });
 
@@ -598,6 +620,36 @@ describe("TrackPlayer API Detailed Methods & Edge Cases Unit Tests", () => {
     });
     events[1].resolve(null);
     expect(ExpoTrackPlayerModule.resolveTrackSource).toHaveBeenLastCalledWith("req-null", null);
+
+    // Numeric require(...) uri resolves via Asset.fromModule and forwards null when unresolved
+    const { Asset } = require("expo-asset");
+    const origFromModule = Asset.fromModule;
+    try {
+      Asset.fromModule = jest.fn((id: number) => ({ localUri: `local-audio-${id}` }));
+      handlers.get(INTERNAL_TRACK_SOURCE_REQUESTED)?.({
+        requestId: "req-asset-ok",
+        index: 0,
+        reason: "missing",
+      });
+      events[2].resolve({ uri: 42 });
+      expect(ExpoTrackPlayerModule.resolveTrackSource).toHaveBeenLastCalledWith("req-asset-ok", {
+        uri: "local-audio-42",
+      });
+
+      Asset.fromModule = jest.fn(() => ({ localUri: null, uri: "" }));
+      handlers.get(INTERNAL_TRACK_SOURCE_REQUESTED)?.({
+        requestId: "req-asset-fail",
+        index: 0,
+        reason: "missing",
+      });
+      events[3].resolve({ uri: 99 });
+      expect(ExpoTrackPlayerModule.resolveTrackSource).toHaveBeenLastCalledWith(
+        "req-asset-fail",
+        null,
+      );
+    } finally {
+      Asset.fromModule = origFromModule;
+    }
 
     sub.remove();
   });
@@ -823,7 +875,7 @@ describe("TrackPlayer API Detailed Methods & Edge Cases Unit Tests", () => {
     });
     expect(ExpoTrackPlayerModule.setShuffleMode).toHaveBeenCalledWith(false);
 
-    // Partial snapshot without queue operates on existing store queue
+    // Partial snapshot without queue: shuffleMode: false must NOT call reshuffle
     jest.clearAllMocks();
     store.updateQueue(
       [
@@ -840,8 +892,28 @@ describe("TrackPlayer API Detailed Methods & Edge Cases Unit Tests", () => {
       currentTime: 12,
     });
     expect(ExpoTrackPlayerModule.setShuffleMode).toHaveBeenCalledWith(false);
-    expect(ExpoTrackPlayerModule.reshuffle).toHaveBeenCalledWith([1, 0]);
+    expect(ExpoTrackPlayerModule.reshuffle).not.toHaveBeenCalled();
     expect(ExpoTrackPlayerModule.skipTo).toHaveBeenCalledWith(1);
     expect(ExpoTrackPlayerModule.seekTo).toHaveBeenCalledWith(12);
+
+    // Partial snapshot without queue: shuffleMode: true DOES call reshuffle
+    jest.clearAllMocks();
+    TrackPlayer.restoreSnapshot({
+      shuffleMode: true,
+      playbackOrder: [1, 0],
+      currentIndex: 1,
+    });
+    expect(ExpoTrackPlayerModule.setShuffleMode).toHaveBeenCalledWith(true);
+    expect(ExpoTrackPlayerModule.reshuffle).toHaveBeenCalledWith([1, 0]);
+    expect(ExpoTrackPlayerModule.skipTo).toHaveBeenCalledWith(1);
+
+    // Partial snapshot without queue: omitted shuffleMode while store is shuffled DOES call reshuffle
+    jest.clearAllMocks();
+    store.updateShuffleMode(true);
+    TrackPlayer.restoreSnapshot({
+      playbackOrder: [1, 0],
+    });
+    expect(ExpoTrackPlayerModule.setShuffleMode).not.toHaveBeenCalled();
+    expect(ExpoTrackPlayerModule.reshuffle).toHaveBeenCalledWith([1, 0]);
   });
 });

@@ -150,10 +150,17 @@ export class QueueOrder {
     return { changed: true, removedCurrent };
   }
 
-  replaceTracks(fromIndex: number, toIndex: number, tracks: Track[]): { replacedCurrent: boolean } {
+  replaceTracks(
+    fromIndex: number,
+    toIndex: number,
+    tracks: Track[],
+  ): { changed: boolean; replacedCurrent: boolean } {
     const safeFrom = Math.max(0, Math.min(fromIndex, this.tracks.length));
     const safeTo = Math.max(safeFrom, Math.min(toIndex, this.tracks.length));
     const removeCount = safeTo - safeFrom;
+    if (removeCount === 0 && tracks.length === 0) {
+      return { changed: false, replacedCurrent: false };
+    }
     const delta = tracks.length - removeCount;
     const prevOrderPos = Math.max(0, this.playbackOrder.indexOf(this.currentIndex));
     const replacedCurrent = this.currentIndex >= safeFrom && this.currentIndex < safeTo;
@@ -196,7 +203,7 @@ export class QueueOrder {
       }
     }
     this.version++;
-    return { replacedCurrent };
+    return { changed: true, replacedCurrent };
   }
 
   moveTrack(fromIndex: number, toIndex: number): boolean {
@@ -243,12 +250,10 @@ export class QueueOrder {
   }
 
   reshuffle(order?: number[]): void {
-    this.isShuffle = true;
     if (this.tracks.length === 0) {
-      this.playbackOrder = [];
-      this.version++;
       return;
     }
+    this.isShuffle = true;
 
     if (Array.isArray(order)) {
       const valid = order

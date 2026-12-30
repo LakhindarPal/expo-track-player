@@ -286,4 +286,49 @@ struct AutoplayManagerTests {
     #expect(manager.onManualNext(player: player))
     #expect(emittedTracks == ["rec1", nil, "rec2", nil])
   }
+
+  @Test("staged manual next advances to next item and plays")
+  func stagedManualNextAdvancesAndPlays() {
+    final class SpyQueuePlayer: AVQueuePlayer {
+      var queuedItems: [AVPlayerItem] = []
+      var advanceCount = 0
+      var playCount = 0
+
+      override func items() -> [AVPlayerItem] { queuedItems }
+      override func canInsert(_ item: AVPlayerItem, after afterItem: AVPlayerItem?) -> Bool { true }
+      override func insert(_ item: AVPlayerItem, after afterItem: AVPlayerItem?) {
+        queuedItems.append(item)
+      }
+      override func advanceToNextItem() { advanceCount += 1 }
+      override func play() { playCount += 1 }
+    }
+
+    var lastRequestId = ""
+    let player = SpyQueuePlayer()
+    let manager = AutoplayManager(
+      emitEvent: { event in
+        if case .autoplayTrackRequested(let id, _) = event {
+          lastRequestId = id
+        }
+      },
+      onPromoteToQueue: { _, _, _ in },
+      onEmitBufferingForWait: {},
+      onWaitEndedWithoutTrack: {}
+    )
+
+    manager.onTrackOrOrderChanged(
+      player: player,
+      currentIndex: 0,
+      currentTrack: makeTrack("1"),
+      isLastInPlaybackOrder: true,
+      loopMode: .autoplay
+    )
+    manager.setAutoplayTrack(requestId: lastRequestId, source: makeTrack("rec-staged"), player: player)
+    manager.onProgress(currentTime: 9.0, duration: 10.0, isPlaying: true, player: player)
+    #expect(manager.state == .staged)
+
+    #expect(manager.onManualNext(player: player))
+    #expect(player.advanceCount == 1)
+    #expect(player.playCount == 1)
+  }
 }

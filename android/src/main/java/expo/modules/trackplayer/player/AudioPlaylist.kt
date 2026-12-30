@@ -494,6 +494,7 @@ internal class AudioPlaylist(
             val target = index.coerceIn(0, logicalSources.size)
             val items = sources.mapNotNull { createMediaItemForSource?.invoke(it) }
             if (items.isEmpty()) return@withQueueMutation
+            cancelTrackSourceIfFrom(target)
             val wasEmpty = logicalSources.isEmpty()
             logicalSources.addAll(
                 target,
@@ -525,6 +526,7 @@ internal class AudioPlaylist(
         val safeTo = toIndex.coerceAtMost(logicalSources.size)
         withQueueMutation(suppressTransition = true) {
             autoplayManager.cancel(player)
+            cancelTrackSourceIfFrom(fromIndex)
             logicalSources.subList(fromIndex, safeTo).clear()
             if (logicalSources.isEmpty()) {
                 reporter.clearErrorState()
@@ -542,6 +544,7 @@ internal class AudioPlaylist(
         val safeTo = toIndex.coerceAtMost(logicalSources.size)
         withQueueMutation(suppressTransition = true) {
             autoplayManager.cancel(player)
+            cancelTrackSourceIfFrom(fromIndex)
             val replacedCurrent = previousMediaItemIndex in fromIndex until safeTo
             val items = newSources.mapNotNull { createMediaItemForSource?.invoke(it) }
             logicalSources.subList(fromIndex, safeTo).clear()
@@ -606,6 +609,7 @@ internal class AudioPlaylist(
         if (fromIndex == target) return
         withQueueMutation(suppressTransition = true) {
             autoplayManager.cancel(player)
+            cancelTrackSourceIfInRange(minOf(fromIndex, target), maxOf(fromIndex, target))
             logicalSources.add(target, logicalSources.removeAt(fromIndex))
             player.moveMediaItem(fromIndex, target)
             autoplayManager.bumpQueueVersion()
@@ -709,6 +713,22 @@ internal class AudioPlaylist(
 
     fun resolveTrackSource(requestId: String, patch: TrackSourcePatch?) =
         trackSourceManager.resolve(requestId, patch)
+
+    private fun cancelTrackSourceIfFrom(fromIndex: Int) {
+        val pending = trackSourceManager.pending ?: return
+        if (pending.index >= fromIndex) {
+            trackSourceManager.cancel()
+            trackSourceManager.resetAttemptState()
+        }
+    }
+
+    private fun cancelTrackSourceIfInRange(low: Int, high: Int) {
+        val pending = trackSourceManager.pending ?: return
+        if (pending.index in low..high) {
+            trackSourceManager.cancel()
+            trackSourceManager.resetAttemptState()
+        }
+    }
 
     fun setSleepTimer(durationSeconds: Double) {
         sleepTimerManager.startDuration(durationSeconds)

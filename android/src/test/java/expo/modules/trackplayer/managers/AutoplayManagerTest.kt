@@ -10,11 +10,11 @@ import expo.modules.trackplayer.models.LoopMode
 import expo.modules.trackplayer.models.TrackPlayerEvent
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
-import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
+import org.mockito.Mockito.clearInvocations
 import org.mockito.Mockito.mock
 import org.mockito.Mockito.never
 import org.mockito.Mockito.verify
@@ -220,7 +220,7 @@ class AutoplayManagerTest {
         assertTrue(manager.onQueueEndedFallback(player))
         assertEquals(2, promoted.size)
 
-        // Staged item with manual next seeks directly
+        // Staged item with manual next seeks directly to the staged slot and plays
         val req3 = requestAutoplay()
         manager.setAutoplayTrack(req3, track("rec3"), player)
         manager.onProgress(
@@ -230,8 +230,10 @@ class AutoplayManagerTest {
             player = player,
         )
         `when`(player.mediaItemCount).thenReturn(3)
+        clearInvocations(player)
         assertTrue(manager.onManualNext(player))
-        assertNotNull(manager.pendingSource)
+        verify(player).seekToDefaultPosition(2)
+        verify(player).play()
     }
 
     @Test

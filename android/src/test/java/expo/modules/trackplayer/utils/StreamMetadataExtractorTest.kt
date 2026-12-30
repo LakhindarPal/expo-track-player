@@ -41,4 +41,11 @@ class StreamMetadataExtractorTest {
         assertEquals("Only Artist -", trailingTitle)
         assertNull(trailingArtist)
     }
+
+    @Test
+    fun parseStreamTitle_splitsOnFirstSeparatorWhenMultipleExist() {
+        val (title, artist) = StreamMetadataExtractor.parseStreamTitle("Artist - Song - Remix")
+        assertEquals("Artist", artist)
+        assertEquals("Song - Remix", title)
+    }
 }

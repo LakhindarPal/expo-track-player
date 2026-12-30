@@ -18,6 +18,7 @@ describe("QueueOrder Edge Cases", () => {
     expect(q.moveTrack(0, 1)).toBe(false);
 
     q.reshuffle([0, 1]);
+    expect(q.isShuffle).toBe(false);
     expect(q.playbackOrder).toEqual([]);
 
     expect(q.addTracks(makeTracks("first"))).toBe(true);
@@ -169,19 +170,31 @@ describe("QueueOrder Edge Cases", () => {
     q.setShuffle(false);
     q.setQueue(makeTracks("a", "b", "c"));
     q.currentIndex = 2; // "c"
-    expect(q.replaceTracks(0, 1, makeTracks("x", "y"))).toEqual({ replacedCurrent: false });
+    const versionBeforeNoOp = q.version;
+    expect(q.replaceTracks(1, 1, [])).toEqual({ changed: false, replacedCurrent: false });
+    expect(q.version).toBe(versionBeforeNoOp);
+    expect(q.replaceTracks(0, 1, makeTracks("x", "y"))).toEqual({
+      changed: true,
+      replacedCurrent: false,
+    });
     expect(q.tracks.map((t) => t.id)).toEqual(["x", "y", "b", "c"]);
     expect(q.currentIndex).toBe(3);
     expect(q.currentTrack?.id).toBe("c");
 
     // Replacing with fewer items before currentIndex shifts backward
-    expect(q.replaceTracks(0, 2, makeTracks("z"))).toEqual({ replacedCurrent: false });
+    expect(q.replaceTracks(0, 2, makeTracks("z"))).toEqual({
+      changed: true,
+      replacedCurrent: false,
+    });
     expect(q.currentIndex).toBe(2);
     expect(q.currentTrack?.id).toBe("c");
 
     // Shuffled replace before currentIndex shifts currentIndex and remaps playbackOrder cleanly
     q.reshuffle([2, 0, 1]); // ["c", "z", "b"]
-    expect(q.replaceTracks(0, 1, makeTracks("p", "q"))).toEqual({ replacedCurrent: false });
+    expect(q.replaceTracks(0, 1, makeTracks("p", "q"))).toEqual({
+      changed: true,
+      replacedCurrent: false,
+    });
     expect(q.currentIndex).toBe(3);
     expect(q.currentTrack?.id).toBe("c");
     expect(new Set(q.playbackOrder).size).toBe(4);
@@ -190,7 +203,10 @@ describe("QueueOrder Edge Cases", () => {
     q.setShuffle(false);
     q.setQueue(makeTracks("a", "b", "c"));
     q.currentIndex = 1; // "b"
-    expect(q.replaceTracks(1, 3, makeTracks("m"))).toEqual({ replacedCurrent: true });
+    expect(q.replaceTracks(1, 3, makeTracks("m"))).toEqual({
+      changed: true,
+      replacedCurrent: true,
+    });
     expect(q.tracks.map((t) => t.id)).toEqual(["a", "m"]);
     expect(q.currentIndex).toBe(1);
     expect(q.currentTrack?.id).toBe("m");
@@ -199,7 +215,10 @@ describe("QueueOrder Edge Cases", () => {
     q.setQueue(makeTracks("a", "b", "c"));
     q.reshuffle([2, 1, 0]); // ["c", "b", "a"]
     q.currentIndex = 1; // "b" (cursor 1)
-    expect(q.replaceTracks(1, 2, makeTracks("x", "y"))).toEqual({ replacedCurrent: true });
+    expect(q.replaceTracks(1, 2, makeTracks("x", "y"))).toEqual({
+      changed: true,
+      replacedCurrent: true,
+    });
     expect(q.tracks.map((t) => t.id)).toEqual(["a", "x", "y", "c"]);
     expect(q.playbackOrder).toEqual([3, 1, 2, 0]);
     expect(q.currentIndex).toBe(1);

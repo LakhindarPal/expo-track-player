@@ -42,6 +42,7 @@ export class HtmlAudioEngine {
   private preloadedUri: string | null = null;
   private volume = 1.0;
   private playbackRate = 1.0;
+  private pendingSeekTime: number | null = null;
   private listeners: { event: string; handler: EventListener }[] = [];
 
   constructor(private readonly callbacks: HtmlAudioCallbacks) {
@@ -75,6 +76,21 @@ export class HtmlAudioEngine {
       ],
       ["waiting", () => this.callbacks.onStateChange("buffering")],
       ["canplay", () => this.callbacks.onStateChange("ready")],
+      [
+        "loadedmetadata",
+        () => {
+          if (!this.audio || this.pendingSeekTime === null) {
+            return;
+          }
+          const target = this.pendingSeekTime;
+          this.pendingSeekTime = null;
+          try {
+            this.audio.currentTime = target;
+          } catch {
+            // Ignore seek out of bounds errors
+          }
+        },
+      ],
       [
         "ended",
         () => {
@@ -127,6 +143,7 @@ export class HtmlAudioEngine {
     if (!this.audio) {
       return;
     }
+    this.pendingSeekTime = null;
 
     if (this.preloadAudio && this.preloadedUri === uri) {
       this.detachListeners(this.audio);
@@ -205,6 +222,7 @@ export class HtmlAudioEngine {
     if (!this.audio) {
       return;
     }
+    this.pendingSeekTime = null;
     this.audio.pause();
     this.audio.currentTime = 0;
     this.callbacks.onStateChange("idle");
@@ -214,8 +232,14 @@ export class HtmlAudioEngine {
     if (!this.audio) {
       return;
     }
+    const target = Math.max(0, seconds);
+    if (this.audio.readyState < 1) {
+      this.pendingSeekTime = target;
+      return;
+    }
+    this.pendingSeekTime = null;
     try {
-      this.audio.currentTime = Math.max(0, seconds);
+      this.audio.currentTime = target;
     } catch {
       // Ignore seek out of bounds errors
     }
@@ -237,6 +261,7 @@ export class HtmlAudioEngine {
 
   destroy(): void {
     this.cancelPreload();
+    this.pendingSeekTime = null;
     if (!this.audio) {
       return;
     }

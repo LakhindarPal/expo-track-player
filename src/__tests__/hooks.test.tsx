@@ -229,6 +229,52 @@ describe("React Hooks Unit Tests (RNTL v14)", () => {
     jest.useRealTimers();
   });
 
+  test("useSleepTimer shares one store ticker across concurrent consumers and stops on tracks mode or full unmount", async () => {
+    jest.useFakeTimers();
+    const setIntervalSpy = jest.spyOn(globalThis, "setInterval");
+    const clearIntervalSpy = jest.spyOn(globalThis, "clearInterval");
+    try {
+      const base = 2_000_000;
+      jest.setSystemTime(base);
+      store.reset();
+      store.updateSleepTimer({ mode: "duration", endTimestamp: base + 5_000 });
+
+      const c1 = await renderHook(() => useSleepTimer());
+      const c2 = await renderHook(() => useSleepTimer());
+      expect(c1.result.current).toEqual({ mode: "duration", remainingSeconds: 5 });
+      expect(c2.result.current).toEqual({ mode: "duration", remainingSeconds: 5 });
+      expect(setIntervalSpy).toHaveBeenCalledTimes(1);
+      expect(clearIntervalSpy).toHaveBeenCalledTimes(0);
+
+      // Unmounting first consumer keeps ticker alive for the second
+      await c1.unmount();
+      expect(clearIntervalSpy).toHaveBeenCalledTimes(0);
+      await act(async () => {
+        jest.advanceTimersByTime(2_000);
+      });
+      expect(c2.result.current).toEqual({ mode: "duration", remainingSeconds: 3 });
+
+      // Switching from duration to tracks stops the ticker immediately
+      await act(async () => {
+        store.updateSleepTimer({ mode: "tracks", remainingTracks: 2 });
+      });
+      expect(c2.result.current).toEqual({ mode: "tracks", remainingTracks: 2 });
+      expect(clearIntervalSpy).toHaveBeenCalledTimes(1);
+
+      // Restarting duration re-attaches ticker; unmounting last consumer clears it
+      await act(async () => {
+        store.updateSleepTimer({ mode: "duration", endTimestamp: Date.now() + 4_000 });
+      });
+      expect(setIntervalSpy).toHaveBeenCalledTimes(2);
+      await c2.unmount();
+      expect(clearIntervalSpy).toHaveBeenCalledTimes(2);
+    } finally {
+      setIntervalSpy.mockRestore();
+      clearIntervalSpy.mockRestore();
+      jest.useRealTimers();
+    }
+  });
+
   test("useAutoplayTrack reflects preloaded autoplay track and clears to null", async () => {
     const { result } = await renderHook(() => useAutoplayTrack());
     expect(result.current).toBeNull();

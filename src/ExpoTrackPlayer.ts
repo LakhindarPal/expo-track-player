@@ -699,10 +699,17 @@ export const TrackPlayer = {
     }
 
     const currentLength = store.getQueueSnapshot().length;
+    const shouldReshuffle =
+      snapshot.shuffleMode === true ||
+      (snapshot.shuffleMode === undefined && store.getShuffleModeSnapshot());
     if (typeof snapshot.shuffleMode === "boolean") {
       this.setShuffleMode(snapshot.shuffleMode);
     }
-    if (currentLength > 0 && isValidPermutation(snapshot.playbackOrder, currentLength)) {
+    if (
+      shouldReshuffle &&
+      currentLength > 0 &&
+      isValidPermutation(snapshot.playbackOrder, currentLength)
+    ) {
       ExpoTrackPlayerModule.reshuffle([...snapshot.playbackOrder]);
     }
     if (

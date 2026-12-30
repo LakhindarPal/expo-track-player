@@ -51,6 +51,7 @@ class MockAudio {
   volume = 1;
   playbackRate = 1;
   duration = 120;
+  readyState = 1;
   ended = false;
   error: MediaError | null = null;
   buffered: { length: number; end: (index: number) => number } = {
@@ -1576,5 +1577,212 @@ describe("WebTrackPlayer & Web Helpers Comprehensive Tests", () => {
     } finally {
       jest.useRealTimers();
     }
+  });
+
+  test("HtmlAudioEngine defers seekTo until loadedmetadata when readyState is 0, clears stale pending seek on load, and preserves props on preload promote", () => {
+    installMockAudio();
+    const engine = new HtmlAudioEngine({
+      onStateChange: jest.fn(),
+      onEnded: jest.fn(),
+      onTimeUpdate: jest.fn(),
+      onError: jest.fn(),
+    });
+    const primary = MockAudio.instances[0];
+    primary.readyState = 0;
+
+    // Deferred seek applies once loadedmetadata fires
+    engine.load("https://example.com/track-a.mp3", true);
+    engine.seekTo(42.5);
+    expect(primary.currentTime).toBe(0);
+    primary.readyState = 1;
+    primary.dispatch("loadedmetadata");
+    expect(primary.currentTime).toBe(42.5);
+
+    // Loading a new URI clears any stale pending seek from the previous track
+    primary.currentTime = 0;
+    primary.readyState = 0;
+    engine.seekTo(99);
+    engine.load("https://example.com/track-b.mp3", false);
+    primary.readyState = 1;
+    primary.dispatch("loadedmetadata");
+    expect(primary.currentTime).toBe(0);
+
+    // Preload promotion preserves volume, playbackRate, and preservesPitch without calling load()
+    engine.setVolume(0.35);
+    engine.setPlaybackSpeed(1.5);
+    engine.preload("https://example.com/pre.mp3");
+    const pre = MockAudio.instances[1];
+    pre.load.mockClear();
+    engine.load("https://example.com/pre.mp3", false);
+    expect(pre.load).not.toHaveBeenCalled();
+    expect(pre.volume).toBe(0.35);
+    expect(pre.playbackRate).toBe(1.5);
+    expect(pre.preservesPitch).toBe(true);
+    engine.destroy();
+  });
+
+  test("WebTrackPlayer does not fetch ICY metadata when updateMetadataFromIcy is false", async () => {
+    installMockAudio();
+    const fetchSpy = jest.fn();
+    globalThis.fetch = fetchSpy as unknown as typeof fetch;
+
+    const player = new WebTrackPlayer();
+    await player.setup({ updateMetadataFromIcy: false });
+    player.setQueue([{ id: "live", uri: "https://example.com/live.mp3", isLive: true }]);
+    player.skipTo(0);
+    await flushPromises();
+    expect(fetchSpy).not.toHaveBeenCalled();
+  });
+
+  test("WebTrackPlayer cancels pending TrackSourceRequested when queue mutations shift or invalidate its index", () => {
+    installMockAudio();
+    const player = new WebTrackPlayer();
+    const requests: { requestId: string; index: number; reason: string }[] = [];
+    const queueEvents: { tracks: { id: string; uri: string }[] }[] = [];
+
+    player.addListener(INTERNAL_TRACK_SOURCE_REQUESTED, (e) =>
+      requests.push(e as { requestId: string; index: number; reason: string }),
+    );
+    player.addListener(INTERNAL_QUEUE_CHANGED, (e) =>
+      queueEvents.push(e as { tracks: { id: string; uri: string }[] }),
+    );
+    player.setTrackSourceListenerEnabled(true);
+
+    // removeTrack(0) shifts pending index 1 -> late resolve must NOT patch wrong track
+    player.setQueue([
+      { id: "t0", uri: "https://example.com/0.mp3" },
+      { id: "t1", uri: "" },
+      { id: "t2", uri: "https://example.com/2.mp3" },
+    ]);
+    player.skipTo(1);
+    expect(requests).toHaveLength(1);
+    const reqAfterRemove = requests[0].requestId;
+    player.removeTrack(0);
+    const countAfterRemove = queueEvents.length;
+    player.resolveTrackSource(reqAfterRemove, { uri: "https://example.com/late-remove.mp3" });
+    expect(queueEvents).toHaveLength(countAfterRemove);
+    expect(queueEvents[queueEvents.length - 1].tracks[1].uri).toBe("https://example.com/2.mp3");
+
+    // insertTrack(0, ...) shifts pending index 1 -> late resolve ignored
+    player.setQueue([
+      { id: "t0", uri: "https://example.com/0.mp3" },
+      { id: "t1", uri: "" },
+    ]);
+    player.skipTo(1);
+    expect(requests).toHaveLength(2);
+    const reqAfterInsert = requests[1].requestId;
+    player.insertTrack(0, { id: "new0", uri: "https://example.com/new0.mp3" });
+    const countAfterInsert = queueEvents.length;
+    player.resolveTrackSource(reqAfterInsert, { uri: "https://example.com/late-insert.mp3" });
+    expect(queueEvents).toHaveLength(countAfterInsert);
+
+    // moveTrack(0, 1) moves across pending index 1 -> late resolve ignored
+    player.setQueue([
+      { id: "t0", uri: "https://example.com/0.mp3" },
+      { id: "t1", uri: "" },
+    ]);
+    player.skipTo(1);
+    expect(requests).toHaveLength(3);
+    const reqAfterMove = requests[2].requestId;
+    player.moveTrack(0, 1);
+    const countAfterMove = queueEvents.length;
+    player.resolveTrackSource(reqAfterMove, { uri: "https://example.com/late-move.mp3" });
+    expect(queueEvents).toHaveLength(countAfterMove);
+  });
+
+  test("WebTrackPlayer replaces sleep timer modes atomically and cancels active duration timer on stop/clearQueue", () => {
+    jest.useFakeTimers();
+    try {
+      installMockAudio();
+      const player = new WebTrackPlayer();
+      const activeAudio = () =>
+        MockAudio.instances.find((inst) => inst.listenerCount("ended") > 0) ??
+        MockAudio.instances[0];
+      const states: unknown[] = [];
+      const triggered: { mode: string }[] = [];
+
+      player.addListener(INTERNAL_SLEEP_TIMER_CHANGED, (evt) =>
+        states.push((evt as { timer: unknown }).timer),
+      );
+      player.addListener(INTERNAL_SLEEP_TIMER_COMPLETE, (evt) =>
+        triggered.push(evt as { mode: string }),
+      );
+
+      player.setQueue([
+        { id: "t0", uri: "https://example.com/0.mp3" },
+        { id: "t1", uri: "https://example.com/1.mp3" },
+      ]);
+
+      // tracks(2) replaced by duration(5)
+      player.setSleepTimerTracks(2);
+      player.setSleepTimer(5);
+      expect((states[states.length - 1] as { mode: string }).mode).toBe("duration");
+      activeAudio().dispatch("ended");
+      expect(triggered).toEqual([]);
+      jest.advanceTimersByTime(5_000);
+      expect(triggered).toEqual([{ mode: "duration" }]);
+
+      // duration(5) replaced by tracks(1)
+      triggered.length = 0;
+      player.setSleepTimer(5);
+      player.setSleepTimerTracks(1);
+      jest.advanceTimersByTime(5_000);
+      expect(triggered).toEqual([]);
+      activeAudio().dispatch("ended");
+      expect(triggered).toEqual([{ mode: "tracks" }]);
+
+      // stop() and clearQueue() cancel active duration timer silently
+      triggered.length = 0;
+      player.setSleepTimer(5);
+      player.stop();
+      jest.advanceTimersByTime(5_000);
+      expect(triggered).toEqual([]);
+      expect(states[states.length - 1]).toBeNull();
+
+      player.setQueue([{ id: "t2", uri: "https://example.com/2.mp3" }]);
+      player.setSleepTimer(5);
+      player.clearQueue();
+      jest.advanceTimersByTime(5_000);
+      expect(triggered).toEqual([]);
+      expect(states[states.length - 1]).toBeNull();
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  test("WebTrackPlayer reshuffle on empty queue does not emit shuffleModeChanged(true)", () => {
+    const player = new WebTrackPlayer();
+    const shuffleEvents: { isShuffleEnabled: boolean; playbackOrder: number[] }[] = [];
+    player.addListener(INTERNAL_SHUFFLE_MODE_CHANGED, (evt) =>
+      shuffleEvents.push(evt as { isShuffleEnabled: boolean; playbackOrder: number[] }),
+    );
+    player.reshuffle([0, 1]);
+    expect(shuffleEvents).toEqual([]);
+  });
+
+  test("IcyByteDeinterleaver decodes multi-byte UTF-8 split mid-character across chunks", () => {
+    const payloads: string[] = [];
+    const metaint = 2;
+    const rawMeta = "StreamTitle='Beyoncé - Déjà Vu';";
+    const encoded = new TextEncoder().encode(rawMeta);
+    const paddedLen = Math.ceil(encoded.length / 16) * 16;
+    const metaBytes = new Uint8Array(paddedLen);
+    metaBytes.set(encoded);
+
+    const frame = new Uint8Array(metaint + 1 + paddedLen);
+    frame.set([0x01, 0x02], 0);
+    frame[metaint] = paddedLen / 16;
+    frame.set(metaBytes, metaint + 1);
+
+    // Push 1 byte at a time so every multi-byte UTF-8 sequence is split across chunks
+    const deinterleaver = new IcyByteDeinterleaver(metaint, (raw) => payloads.push(raw));
+    for (let i = 0; i < frame.length; i++) {
+      deinterleaver.push(frame.slice(i, i + 1));
+    }
+
+    expect(payloads).toHaveLength(1);
+    const parsed = parseIcyPayload(payloads[0]);
+    expect(parsed?.artist).toBe("Beyoncé");
+    expect(parsed?.title).toBe("Déjà Vu");
   });
 });

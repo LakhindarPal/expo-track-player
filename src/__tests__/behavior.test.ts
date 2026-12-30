@@ -54,6 +54,7 @@ jest.mock("../ExpoTrackPlayerModule", () => {
     listeners[INTERNAL_QUEUE_CHANGED]?.({
       tracks: [...mockNativeQueue],
       playbackOrder: [...mockNativeOrder],
+      currentIndex: mockNativeIndex,
       reason: "autoplay",
     });
     listeners[INTERNAL_TRACK_CHANGED]?.({ track: newIndex, reason: "autoplay" });
@@ -85,18 +86,34 @@ jest.mock("../ExpoTrackPlayerModule", () => {
       listeners[INTERNAL_IS_PLAYING_CHANGED]?.({ isPlaying: false });
       listeners[INTERNAL_STATE_CHANGED]?.({ state: PlaybackState.Idle });
     }),
-    setQueue: jest.fn((tracks: Track[]) => {
-      mockAutoplayReqId = null;
-      mockPendingAutoplay = null;
-      mockNativeQueue = [...tracks];
-      mockNativeOrder = tracks.map((_, i) => i);
-      mockNativeIndex = tracks.length > 0 ? 0 : -1;
-      listeners[INTERNAL_QUEUE_CHANGED]?.({
-        tracks: [...mockNativeQueue],
-        playbackOrder: [...mockNativeOrder],
-        reason: "replace",
-      });
-    }),
+    setQueue: jest.fn(
+      (tracks: Track[], options?: { startIndex?: number; startPlaying?: boolean }) => {
+        mockAutoplayReqId = null;
+        mockPendingAutoplay = null;
+        mockNativeQueue = [...tracks];
+        mockNativeOrder = tracks.map((_, i) => i);
+        if (tracks.length === 0) {
+          mockNativeIndex = -1;
+        } else if (typeof options?.startIndex === "number" && Number.isFinite(options.startIndex)) {
+          mockNativeIndex = Math.max(
+            0,
+            Math.min(Math.floor(options.startIndex), tracks.length - 1),
+          );
+        } else {
+          mockNativeIndex = 0;
+        }
+        listeners[INTERNAL_QUEUE_CHANGED]?.({
+          tracks: [...mockNativeQueue],
+          playbackOrder: [...mockNativeOrder],
+          currentIndex: mockNativeIndex,
+          reason: tracks.length === 0 ? "clear" : "replace",
+        });
+        if (options?.startPlaying && mockNativeIndex >= 0) {
+          listeners[INTERNAL_STATE_CHANGED]?.({ state: PlaybackState.Ready });
+          listeners[INTERNAL_IS_PLAYING_CHANGED]?.({ isPlaying: true });
+        }
+      },
+    ),
     addTrack: jest.fn((track: Track) => {
       mockAutoplayReqId = null;
       mockPendingAutoplay = null;
@@ -105,6 +122,7 @@ jest.mock("../ExpoTrackPlayerModule", () => {
       listeners[INTERNAL_QUEUE_CHANGED]?.({
         tracks: [...mockNativeQueue],
         playbackOrder: [...mockNativeOrder],
+        currentIndex: mockNativeIndex,
         reason: "add",
       });
     }),
@@ -114,7 +132,12 @@ jest.mock("../ExpoTrackPlayerModule", () => {
       mockNativeQueue = [];
       mockNativeOrder = [];
       mockNativeIndex = -1;
-      listeners[INTERNAL_QUEUE_CHANGED]?.({ tracks: [], playbackOrder: [], reason: "clear" });
+      listeners[INTERNAL_QUEUE_CHANGED]?.({
+        tracks: [],
+        playbackOrder: [],
+        currentIndex: -1,
+        reason: "clear",
+      });
     }),
     skipTo: jest.fn((index: number) => {
       mockAutoplayReqId = null;
@@ -168,7 +191,21 @@ jest.mock("../ExpoTrackPlayerModule", () => {
     setShuffleMode: jest.fn((mode: boolean) => {
       mockAutoplayReqId = null;
       mockPendingAutoplay = null;
-      mockNativeOrder = mode ? [...mockNativeOrder].reverse() : mockNativeQueue.map((_, i) => i);
+      if (mode) {
+        if (mockNativeQueue.length === 0) {
+          mockNativeOrder = [];
+        } else {
+          const current =
+            mockNativeIndex >= 0 && mockNativeIndex < mockNativeQueue.length ? mockNativeIndex : 0;
+          const rest = mockNativeQueue
+            .map((_, i) => i)
+            .filter((i) => i !== current)
+            .reverse();
+          mockNativeOrder = [current, ...rest];
+        }
+      } else {
+        mockNativeOrder = mockNativeQueue.map((_, i) => i);
+      }
       listeners[INTERNAL_SHUFFLE_MODE_CHANGED]?.({
         isShuffleEnabled: mode,
         playbackOrder: [...mockNativeOrder],
@@ -266,40 +303,42 @@ describe("Behavioral Matrix (JS to Native Contract)", () => {
       const queue: Track[] = [
         { id: "a", uri: "a.mp3" },
         { id: "b", uri: "b.mp3" },
+        { id: "c", uri: "c.mp3" },
       ];
       const recommended: Track = { id: "rec-1", uri: "rec1.mp3" };
       const requested = jest.fn((evt) => {
         if (requested.mock.calls.length === 1) {
           // Queue must not yet include recommended track
-          expect(evt.queue).toHaveLength(2);
+          expect(evt.queue).toHaveLength(3);
           expect(evt.lastTrack?.id).toBe("a");
           evt.setAutoplayTrack(recommended);
           // Calling twice is a no-op (single-use closure)
           evt.setAutoplayTrack({ id: "ignored", uri: "ignored.mp3" });
         } else {
           // After promotion, autoplay fires again for the new last track
-          expect(evt.queue).toHaveLength(3);
+          expect(evt.queue).toHaveLength(4);
           expect(evt.lastTrack?.id).toBe("rec-1");
         }
       });
 
       const sub = TrackPlayer.addEventListener(Event.AutoplayTrackRequested, requested);
 
-      TrackPlayer.setQueue(queue);
-      TrackPlayer.setShuffleMode(true); // order becomes [1, 0], so track index 0 ("a") is LAST
-      TrackPlayer.skipTo(1); // first track in playback order
+      TrackPlayer.setQueue(queue, { startIndex: 1 });
+      TrackPlayer.setShuffleMode(true); // current (1) pinned first -> order [1, 2, 0], so "a" (0) is LAST
+      expect(store.getPlaybackOrderSnapshot()).toEqual([1, 2, 0]);
+      expect(store.getNowPlayingSnapshot()).toBe(1);
       TrackPlayer.setRepeatMode(RepeatMode.Autoplay);
       expect(requested).not.toHaveBeenCalled();
 
       TrackPlayer.skipTo(0); // now enter the last track in playback order
       expect(requested).toHaveBeenCalledTimes(1);
-      // Logical queue still has 2 items while preloading
-      expect(store.getQueueSnapshot()).toHaveLength(2);
+      // Logical queue still has 3 items while preloading
+      expect(store.getQueueSnapshot()).toHaveLength(3);
 
       // Manual next() promotes preloaded recommended track immediately
       TrackPlayer.next();
-      expect(store.getQueueSnapshot()).toHaveLength(3);
-      expect(store.getQueueSnapshot()[2].id).toBe("rec-1");
+      expect(store.getQueueSnapshot()).toHaveLength(4);
+      expect(store.getQueueSnapshot()[3].id).toBe("rec-1");
       sub.remove();
     });
 

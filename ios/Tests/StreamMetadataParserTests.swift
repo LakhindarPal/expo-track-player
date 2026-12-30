@@ -33,4 +33,11 @@ struct StreamMetadataParserTests {
     #expect(trailing.artist == nil)
     #expect(trailing.title == "Only Artist -")
   }
+
+  @Test("splits on first separator when multiple exist")
+  func splitsOnFirstSeparator() {
+    let parsed = StreamMetadataParser.parseStreamTitle("Artist - Song - Remix")
+    #expect(parsed.artist == "Artist")
+    #expect(parsed.title == "Song - Remix")
+  }
 }

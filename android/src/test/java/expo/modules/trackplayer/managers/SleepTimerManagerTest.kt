@@ -135,4 +135,30 @@ class SleepTimerManagerTest {
         manager.clear()
         assertEquals(countBefore, states.size)
     }
+
+    @Test
+    fun replacingOrClearingTracksModeAtOne_resetsPauseAtEndToFalse() {
+        val pauseAtEndHistory = mutableListOf<Boolean>()
+        val manager =
+            SleepTimerManager(
+                onPause = {},
+                onPauseAtEndChanged = { pauseAtEndHistory.add(it) },
+                onStateChanged = {},
+                onTriggered = {},
+                schedule = { _, _ -> {} },
+            )
+
+        manager.startTracks(1)
+        assertTrue(manager.shouldPauseAtEnd)
+
+        manager.startDuration(10.0)
+        assertFalse(manager.shouldPauseAtEnd)
+
+        manager.startTracks(1)
+        assertTrue(manager.shouldPauseAtEnd)
+
+        manager.clear()
+        assertFalse(manager.shouldPauseAtEnd)
+        assertEquals(listOf(true, false, true, false), pauseAtEndHistory)
+    }
 }
