@@ -59,6 +59,7 @@ class AutoplayManager(
 
     private val handler = Handler(Looper.getMainLooper())
     private var waitTimeoutRunnable: Runnable? = null
+    private var hasEmittedTrack = false
 
     fun bumpQueueVersion() {
         queueVersion++
@@ -128,6 +129,7 @@ class AutoplayManager(
             clearPreload()
             activeRequestId = null
             state = if (wasWaiting) State.INACTIVE else State.EXHAUSTED
+            emitTrackChanged(null)
             if (wasWaiting) {
                 onWaitEndedWithoutTrack()
             }
@@ -139,6 +141,7 @@ class AutoplayManager(
             clearPreload()
             activeRequestId = null
             state = State.EXHAUSTED
+            emitTrackChanged(null)
             if (wasWaiting) {
                 onWaitEndedWithoutTrack()
             }
@@ -156,6 +159,7 @@ class AutoplayManager(
 
         // Start internal preloading via Media3 DefaultPreloadManager (NOT added to ExoPlayer yet).
         state = State.PRELOADING
+        emitTrackChanged(source)
         try {
             preloadManager.add(mediaItem, 0)
             preloadManager.setCurrentPlayingIndex(0)
@@ -245,6 +249,7 @@ class AutoplayManager(
         activeRequestId = null
         lastRequestedKey = null
         state = State.INACTIVE
+        emitTrackChanged(null)
         onPromoteToQueue(source, mediaItem, true)
     }
 
@@ -283,6 +288,7 @@ class AutoplayManager(
         activeRequestId = null
         lastRequestedKey = null
         state = State.INACTIVE
+        emitTrackChanged(null)
     }
 
     fun release() {
@@ -331,6 +337,7 @@ class AutoplayManager(
         activeRequestId = null
         lastRequestedKey = null
         state = State.INACTIVE
+        emitTrackChanged(null)
 
         val insertIndex = player.mediaItemCount
         if (prepared != null) {
@@ -375,6 +382,12 @@ class AutoplayManager(
     private fun clearWaitTimeout() {
         waitTimeoutRunnable?.let { handler.removeCallbacks(it) }
         waitTimeoutRunnable = null
+    }
+
+    private fun emitTrackChanged(source: AudioSource?) {
+        if (source == null && !hasEmittedTrack) return
+        hasEmittedTrack = source != null
+        emitEvent("autoplayTrackChanged", mapOf("track" to source?.toEventMap()))
     }
 
     companion object {

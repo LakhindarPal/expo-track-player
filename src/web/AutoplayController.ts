@@ -14,6 +14,7 @@ export interface AutoplayCallbacks {
   onPromote(track: Track): void;
   onWaitingForNext(): void;
   onEndedWithoutTrack(): void;
+  onTrackChanged?(track: Track | null): void;
 }
 
 const DEFAULT_WAIT_TIMEOUT_MS = 10_000;
@@ -30,6 +31,7 @@ export class AutoplayController {
   private lastRequestKey: string | null = null;
   private counter = 0;
   private waitTimeout: ReturnType<typeof setTimeout> | null = null;
+  private hasEmittedTrack = false;
 
   constructor(
     private readonly callbacks: AutoplayCallbacks,
@@ -75,6 +77,7 @@ export class AutoplayController {
       this.pendingTrack = null;
       this.activeRequestId = null;
       this.state = wasWaiting ? "inactive" : "exhausted";
+      this.emitTrackChanged(null);
       if (wasWaiting) {
         this.callbacks.onEndedWithoutTrack();
       }
@@ -88,6 +91,7 @@ export class AutoplayController {
     }
 
     this.state = "preloading";
+    this.emitTrackChanged(track);
     this.callbacks.onPreload(track);
   }
 
@@ -128,6 +132,7 @@ export class AutoplayController {
     this.activeRequestId = null;
     this.lastRequestKey = null;
     this.state = "inactive";
+    this.emitTrackChanged(null);
   }
 
   private promote(): void {
@@ -140,7 +145,16 @@ export class AutoplayController {
     this.activeRequestId = null;
     this.lastRequestKey = null;
     this.state = "inactive";
+    this.emitTrackChanged(null);
     this.callbacks.onPromote(track);
+  }
+
+  private emitTrackChanged(track: Track | null): void {
+    if (track === null && !this.hasEmittedTrack) {
+      return;
+    }
+    this.hasEmittedTrack = track !== null;
+    this.callbacks.onTrackChanged?.(track);
   }
 
   private clearWaitTimeout(): void {

@@ -13,6 +13,7 @@ import type {
 } from "../types/options";
 
 import {
+  INTERNAL_AUTOPLAY_TRACK_CHANGED,
   INTERNAL_AUTOPLAY_TRACK_REQUESTED,
   INTERNAL_ICY_METADATA_RECEIVED,
   INTERNAL_IS_PLAYING_CHANGED,
@@ -84,6 +85,9 @@ export class WebTrackPlayer extends EventEmitter<Record<string, (...args: unknow
       },
       onWaitingForNext: () => this.emitState(PlaybackState.Buffering),
       onEndedWithoutTrack: () => this.emitQueueEnded(),
+      onTrackChanged: (track) => {
+        this.emit(INTERNAL_AUTOPLAY_TRACK_CHANGED, { track });
+      },
     });
 
     this.trackSource = new TrackSourceController({

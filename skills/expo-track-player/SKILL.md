@@ -147,7 +147,7 @@ Use `useIsPlaying()` or `Event.IsPlayingChanged` to know whether audio is actual
 1. Enable with `TrackPlayer.setRepeatMode(RepeatMode.Autoplay)`.
 2. When playback enters the **last track in playback order** (respecting shuffle), `Event.AutoplayTrackRequested` fires with `{ lastTrack, queue, setAutoplayTrack }` (`queue` is a shallow copy).
 3. Call `event.setAutoplayTrack(track)` to preload without mutating the logical queue yet, or `event.setAutoplayTrack(null)` to end playback normally.
-4. `setAutoplayTrack` is **single-use and request-scoped** — calling it twice is a no-op, and changing repeat mode, toggling shuffle, mutating the queue, skipping, calling `previous()`, or calling `stop()` cancels the preload and invalidates stale requests.
+4. `setAutoplayTrack` is **single-use and request-scoped** — calling it twice is a no-op, and changing repeat mode, toggling shuffle, mutating the queue, skipping, calling `previous()`, or calling `stop()` cancels the preload and invalidates stale requests. Use `useAutoplayTrack()` to reactively read the currently preloaded recommendation (`Track | null`); it clears automatically whenever the preload is promoted or invalidated.
 5. On natural end (gaplessly within the final 2s window on native) or `TrackPlayer.next()`, the recommended track is appended and played. If `setAutoplayTrack` hasn't settled yet on `next()`, the player buffers with a 10s safety timeout.
 
 ```ts

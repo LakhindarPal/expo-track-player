@@ -1,6 +1,7 @@
 import type { EventSubscription } from "expo-modules-core";
 
 import type {
+  InternalAutoplayTrackChangedEvent,
   InternalAutoplayTrackRequestedEvent,
   InternalIsPlayingChangeEvent,
   InternalPlaybackEndedEvent,
@@ -48,6 +49,7 @@ import ExpoTrackPlayerModule from "./ExpoTrackPlayerModule";
 import { store } from "./state/store";
 import {
   Event,
+  INTERNAL_AUTOPLAY_TRACK_CHANGED,
   INTERNAL_AUTOPLAY_TRACK_REQUESTED,
   INTERNAL_ICY_METADATA_RECEIVED,
   INTERNAL_IS_PLAYING_CHANGED,
@@ -333,6 +335,10 @@ function registerInternalListeners(): EventSubscription {
     store.updateSleepTimer(null);
     emit(Event.SleepTimerTriggered, undefined);
   });
+  on(INTERNAL_AUTOPLAY_TRACK_CHANGED, (raw) => {
+    const event = raw as InternalAutoplayTrackChangedEvent;
+    store.updateAutoplayTrack(event.track ?? null);
+  });
   on(INTERNAL_AUTOPLAY_TRACK_REQUESTED, (raw) => {
     const event = raw as InternalAutoplayTrackRequestedEvent;
     const queue = store.getQueueSnapshot();
@@ -465,6 +471,7 @@ export const TrackPlayer = {
     store.updateQueue([], []);
     store.updateProgress(0, 0, 0);
     store.updateSleepTimer(null);
+    store.updateAutoplayTrack(null);
   },
 
   setVolume(volume: number): void {

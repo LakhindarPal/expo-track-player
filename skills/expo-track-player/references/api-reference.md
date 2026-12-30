@@ -7,7 +7,7 @@ Complete TypeScript reference for `expo-track-player`.
 The package entry point re-exports:
 
 - `TrackPlayer` (singleton player object)
-- All React hooks (`usePlaybackState`, `useIsPlaying`, `useProgress`, `useNowPlaying`, `useActualQueue`, `usePlaybackOrder`, `useVolume`, `usePlaybackSpeed`, `useShuffleMode`, `useRepeatMode`, `useSleepTimer`)
+- All React hooks (`usePlaybackState`, `useIsPlaying`, `useProgress`, `useNowPlaying`, `useActualQueue`, `usePlaybackOrder`, `useVolume`, `usePlaybackSpeed`, `useShuffleMode`, `useRepeatMode`, `useSleepTimer`, `useAutoplayTrack`)
 - Constants/enums & types (`Event`, `PlaybackState`, `RepeatMode`, `RemoteCommand`, and payload/option interfaces)
 - `AirPlayButton` component
 
@@ -259,6 +259,7 @@ All hooks are backed by `useSyncExternalStore` and return primitive values or me
 | `useShuffleMode()`   | `boolean`                                       | Whether shuffle mode is enabled.                                                                     |
 | `useRepeatMode()`    | `RepeatMode`                                    | Current repeat mode.                                                                                 |
 | `useSleepTimer()`    | `number`                                        | Remaining sleep timer time in seconds (updates every 1s), or `-1` if inactive.                       |
+| `useAutoplayTrack()` | `Track \| null`                                 | Currently preloaded (not-yet-promoted) `RepeatMode.Autoplay` track, or `null` when absent/cleared.   |
 
 ## Components
 

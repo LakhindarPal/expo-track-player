@@ -39,6 +39,7 @@ public class ExpoTrackPlayerModule: Module {
       "icyMetadataReceived",
       "sleepTimerComplete",
       "autoplayTrackRequested",
+      "autoplayTrackChanged",
       "trackSourceRequested",
       "remotePlay",
       "remotePause",

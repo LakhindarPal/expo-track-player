@@ -1,4 +1,5 @@
 import {
+  INTERNAL_AUTOPLAY_TRACK_CHANGED,
   INTERNAL_AUTOPLAY_TRACK_REQUESTED,
   INTERNAL_ICY_METADATA_RECEIVED,
   INTERNAL_IS_PLAYING_CHANGED,
@@ -1397,5 +1398,80 @@ describe("WebTrackPlayer & Web Helpers Comprehensive Tests", () => {
     player.setRepeatMode(RepeatMode.Track);
     activeAudio().dispatch("ended");
     expect(totalPlayCalls()).toBe(1);
+  });
+
+  test("WebTrackPlayer emits autoplayTrackChanged when preloaded and clears on every invalidation", () => {
+    installMockAudio();
+    const player = new WebTrackPlayer();
+    const autoplayTracks: ({ id: string; uri: string | number } | null)[] = [];
+    let lastReqId = "";
+
+    player.addListener(INTERNAL_AUTOPLAY_TRACK_REQUESTED, (evt) => {
+      lastReqId = (evt as { requestId: string }).requestId;
+    });
+    player.addListener(INTERNAL_AUTOPLAY_TRACK_CHANGED, (evt) => {
+      autoplayTracks.push((evt as { track: { id: string; uri: string | number } | null }).track);
+    });
+
+    const seedPreload = (recId: string) => {
+      player.setAutoplayTrack(lastReqId, { id: recId, uri: `https://example.com/${recId}.mp3` });
+    };
+
+    player.setQueue([
+      { id: "a", uri: "https://example.com/a.mp3" },
+      { id: "b", uri: "https://example.com/b.mp3" },
+    ]);
+    player.setRepeatMode(RepeatMode.Autoplay);
+    player.skipTo(1);
+
+    // Preloading emits track; leaving Autoplay clears
+    seedPreload("r1");
+    expect(autoplayTracks[autoplayTracks.length - 1]?.id).toBe("r1");
+    player.setRepeatMode(RepeatMode.None);
+    expect(autoplayTracks[autoplayTracks.length - 1]).toBeNull();
+
+    // Shuffle toggle clears
+    player.setRepeatMode(RepeatMode.Autoplay);
+    seedPreload("r2");
+    expect(autoplayTracks[autoplayTracks.length - 1]?.id).toBe("r2");
+    player.setShuffleMode(true);
+    expect(autoplayTracks[autoplayTracks.length - 1]).toBeNull();
+
+    // Queue mutation clears (addTrack when on last track)
+    player.setShuffleMode(false);
+    player.skipTo(1);
+    seedPreload("r3");
+    expect(autoplayTracks[autoplayTracks.length - 1]?.id).toBe("r3");
+    player.addTrack({ id: "c", uri: "https://example.com/c.mp3" });
+    expect(autoplayTracks[autoplayTracks.length - 1]).toBeNull();
+
+    // skipTo clears
+    player.skipTo(2);
+    seedPreload("r4");
+    expect(autoplayTracks[autoplayTracks.length - 1]?.id).toBe("r4");
+    player.skipTo(0);
+    expect(autoplayTracks[autoplayTracks.length - 1]).toBeNull();
+
+    // previous() clears
+    player.skipTo(2);
+    seedPreload("r5");
+    expect(autoplayTracks[autoplayTracks.length - 1]?.id).toBe("r5");
+    player.previous();
+    expect(autoplayTracks[autoplayTracks.length - 1]).toBeNull();
+
+    // stop() clears
+    player.skipTo(2);
+    seedPreload("r6");
+    expect(autoplayTracks[autoplayTracks.length - 1]?.id).toBe("r6");
+    player.stop();
+    expect(autoplayTracks[autoplayTracks.length - 1]).toBeNull();
+
+    // Promotion on next() clears
+    player.setQueue([{ id: "solo", uri: "https://example.com/solo.mp3" }]);
+    player.setRepeatMode(RepeatMode.Autoplay);
+    seedPreload("r7");
+    expect(autoplayTracks[autoplayTracks.length - 1]?.id).toBe("r7");
+    player.next();
+    expect(autoplayTracks[autoplayTracks.length - 1]).toBeNull();
   });
 });

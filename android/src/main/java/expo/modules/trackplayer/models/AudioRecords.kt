@@ -19,7 +19,23 @@ class AudioSource(
     @Field val mimeType: String? = null,
     @Field val expiresAt: Double? = null,
     @Field val extras: Map<String, Any?>? = null,
-) : Record
+) : Record {
+    fun toEventMap(): Map<String, Any?> =
+        mapOf(
+            "id" to id,
+            "uri" to uri,
+            "headers" to headers,
+            "title" to title,
+            "artist" to artist,
+            "album" to album,
+            "artwork" to artwork,
+            "duration" to duration,
+            "isLive" to isLive,
+            "mimeType" to mimeType,
+            "expiresAt" to expiresAt,
+            "extras" to extras,
+        )
+}
 
 @OptimizedRecord
 class TrackSourcePatch(

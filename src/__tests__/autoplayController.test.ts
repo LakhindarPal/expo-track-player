@@ -11,6 +11,7 @@ function createHarness(waitTimeoutMs = 10_000) {
     onPromote: jest.fn(),
     onWaitingForNext: jest.fn(),
     onEndedWithoutTrack: jest.fn(),
+    onTrackChanged: jest.fn(),
   };
   const controller = new AutoplayController(callbacks, waitTimeoutMs);
   return { controller, callbacks };
@@ -240,5 +241,60 @@ describe("AutoplayController Edge Cases", () => {
     controller.setTrack(req, track("rec"));
     expect(controller.onQueueEnded()).toBe(true);
     expect(callbacks.onPromote).toHaveBeenCalledWith(track("rec"));
+  });
+
+  test("onTrackChanged emits on preload, clears on cancel/promote, and avoids duplicates/waiting flash", () => {
+    const { controller, callbacks } = createHarness();
+    const rec = track("rec");
+
+    // Cancel while idle/requested does not emit null
+    controller.cancel();
+    expect(callbacks.onTrackChanged).not.toHaveBeenCalled();
+
+    controller.evaluate({
+      repeatMode: RepeatMode.Autoplay,
+      currentIndex: 0,
+      currentTrack: track("1"),
+      queueVersion: 1,
+      isLastInPlaybackOrder: true,
+    });
+    const req1 = callbacks.onRequestTrack.mock.calls[0][0];
+    controller.setTrack("stale", track("bad"));
+    expect(callbacks.onTrackChanged).not.toHaveBeenCalled();
+
+    controller.setTrack(req1, rec);
+    expect(callbacks.onTrackChanged).toHaveBeenLastCalledWith(rec);
+
+    controller.cancel();
+    expect(callbacks.onTrackChanged).toHaveBeenLastCalledWith(null);
+    expect(callbacks.onTrackChanged).toHaveBeenCalledTimes(2);
+
+    // Waiting-for-next immediate promotion must not flash the track
+    controller.evaluate({
+      repeatMode: RepeatMode.Autoplay,
+      currentIndex: 0,
+      currentTrack: track("1"),
+      queueVersion: 2,
+      isLastInPlaybackOrder: true,
+    });
+    const req2 = callbacks.onRequestTrack.mock.calls[1][0];
+    controller.onManualNext();
+    controller.setTrack(req2, track("rec2"));
+    expect(callbacks.onTrackChanged).toHaveBeenCalledTimes(2);
+
+    // Promote from preloading emits track then null
+    controller.evaluate({
+      repeatMode: RepeatMode.Autoplay,
+      currentIndex: 1,
+      currentTrack: track("rec2"),
+      queueVersion: 3,
+      isLastInPlaybackOrder: true,
+    });
+    const req3 = callbacks.onRequestTrack.mock.calls[2][0];
+    const rec3 = track("rec3");
+    controller.setTrack(req3, rec3);
+    controller.onManualNext();
+    expect(callbacks.onTrackChanged).toHaveBeenNthCalledWith(3, rec3);
+    expect(callbacks.onTrackChanged).toHaveBeenNthCalledWith(4, null);
   });
 });

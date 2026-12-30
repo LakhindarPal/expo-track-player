@@ -269,6 +269,7 @@ const sub = TrackPlayer.addEventListener(Event.TrackSourceRequested, async (even
 | `useShuffleMode()`   | Returns whether shuffle mode is enabled.                         | `boolean`                          |
 | `useRepeatMode()`    | Returns the current repeat mode.                                 | `RepeatMode`                       |
 | `useSleepTimer()`    | Returns the sleep timer remaining time, or `-1` if inactive.     | `number`                           |
+| `useAutoplayTrack()` | Returns the preloaded next autoplay track, or `null` if none.    | `Track \| null`                    |
 
 ## Components
 

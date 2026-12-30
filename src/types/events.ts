@@ -65,6 +65,7 @@ export const INTERNAL_METADATA_CHANGED = "metadataChanged";
 export const INTERNAL_SLEEP_TIMER_COMPLETE = "sleepTimerComplete";
 export const INTERNAL_ICY_METADATA_RECEIVED = "icyMetadataReceived";
 export const INTERNAL_AUTOPLAY_TRACK_REQUESTED = "autoplayTrackRequested";
+export const INTERNAL_AUTOPLAY_TRACK_CHANGED = "autoplayTrackChanged";
 export const INTERNAL_TRACK_SOURCE_REQUESTED = "trackSourceRequested";
 
 export const INTERNAL_REMOTE_PLAY = "remotePlay";
@@ -134,6 +135,10 @@ export interface InternalShuffleModeChangeEvent {
 export interface InternalAutoplayTrackRequestedEvent {
   requestId: string;
   currentIndex: number;
+}
+
+export interface InternalAutoplayTrackChangedEvent {
+  track: Track | null;
 }
 
 export interface InternalTrackSourceRequestedEvent {

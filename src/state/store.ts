@@ -15,6 +15,7 @@ interface State {
   shuffleMode: boolean;
   repeatMode: RepeatMode;
   sleepTimerEnd: number | null;
+  autoplayTrack: Track | null;
 }
 
 const createDefaultState = (): State => ({
@@ -30,6 +31,7 @@ const createDefaultState = (): State => ({
   shuffleMode: false,
   repeatMode: RepeatMode.None,
   sleepTimerEnd: null,
+  autoplayTrack: null,
 });
 
 class TrackPlayerStore {
@@ -170,6 +172,10 @@ class TrackPlayerStore {
     this.update("sleepTimerEnd", validEndTime);
   }
 
+  updateAutoplayTrack(track: Track | null) {
+    this.update("autoplayTrack", track ?? null);
+  }
+
   getPlaybackStateSnapshot = () => this.state.playbackState;
   getIsPlayingSnapshot = () => this.state.isPlaying;
   getProgressSnapshot = () => this.state.progress;
@@ -182,6 +188,7 @@ class TrackPlayerStore {
   getShuffleModeSnapshot = () => this.state.shuffleMode;
   getRepeatModeSnapshot = () => this.state.repeatMode;
   getSleepTimerEndSnapshot = () => this.state.sleepTimerEnd;
+  getAutoplayTrackSnapshot = () => this.state.autoplayTrack;
 }
 
 export const store = new TrackPlayerStore();

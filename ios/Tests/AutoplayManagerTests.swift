@@ -216,4 +216,67 @@ struct AutoplayManagerTests {
     )
     #expect(manager.state == .inactive)
   }
+
+  @Test("emits autoplayTrackChanged on preload and clears on cancel or promote")
+  func emitsAutoplayTrackChanged() {
+    var lastRequestId = ""
+    var emittedTracks: [String?] = []
+    let player = AVQueuePlayer()
+    let manager = AutoplayManager(
+      emitEvent: { name, payload in
+        if name == "autoplayTrackRequested", let id = payload["requestId"] as? String {
+          lastRequestId = id
+        } else if name == "autoplayTrackChanged" {
+          if let dict = payload["track"] as? [String: Any] {
+            emittedTracks.append(dict["id"] as? String)
+          } else {
+            emittedTracks.append(nil)
+          }
+        }
+      },
+      onPromoteToQueue: { _, _, _ in },
+      onEmitBufferingForWait: {},
+      onWaitEndedWithoutTrack: {}
+    )
+
+    manager.cancel(player: player)
+    #expect(emittedTracks.isEmpty)
+
+    manager.onTrackOrOrderChanged(
+      player: player,
+      currentIndex: 0,
+      currentTrack: makeTrack("1"),
+      isLastInPlaybackOrder: true,
+      loopMode: .autoplay
+    )
+    manager.setAutoplayTrack(requestId: lastRequestId, source: makeTrack("rec1"), player: player)
+    manager.cancel(player: player)
+    #expect(emittedTracks == ["rec1", nil])
+
+    // Immediate promotion while waiting must not flash the track
+    manager.bumpQueueVersion()
+    manager.onTrackOrOrderChanged(
+      player: player,
+      currentIndex: 0,
+      currentTrack: makeTrack("1"),
+      isLastInPlaybackOrder: true,
+      loopMode: .autoplay
+    )
+    #expect(manager.onManualNext(player: player))
+    manager.setAutoplayTrack(requestId: lastRequestId, source: makeTrack("instant"), player: player)
+    #expect(emittedTracks == ["rec1", nil])
+
+    // Promotion from preloading emits track then nil
+    manager.bumpQueueVersion()
+    manager.onTrackOrOrderChanged(
+      player: player,
+      currentIndex: 1,
+      currentTrack: makeTrack("instant"),
+      isLastInPlaybackOrder: true,
+      loopMode: .autoplay
+    )
+    manager.setAutoplayTrack(requestId: lastRequestId, source: makeTrack("rec2"), player: player)
+    #expect(manager.onManualNext(player: player))
+    #expect(emittedTracks == ["rec1", nil, "rec2", nil])
+  }
 }

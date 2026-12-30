@@ -21,6 +21,7 @@ final class AutoplayManager {
   private var preloadedItem: AVPlayerItem?
   private var preloadTask: Task<Void, Never>?
   private var waitTimeoutWorkItem: DispatchWorkItem?
+  private var hasEmittedTrack = false
 
   private let emitEvent: (String, [String: Any]) -> Void
   private let onPromoteToQueue: (AudioSource, AVPlayerItem, Bool) -> Void
@@ -93,6 +94,7 @@ final class AutoplayManager {
       clearPreload()
       activeRequestId = nil
       state = wasWaiting ? .inactive : .exhausted
+      emitTrackChanged(nil)
       if wasWaiting {
         onWaitEndedWithoutTrack()
       }
@@ -108,6 +110,7 @@ final class AutoplayManager {
     }
 
     state = .preloading
+    emitTrackChanged(source)
     preloadTask?.cancel()
     let asset = item.asset
     preloadTask = Task {
@@ -173,6 +176,7 @@ final class AutoplayManager {
     activeRequestId = nil
     lastRequestedKey = nil
     state = .inactive
+    emitTrackChanged(nil)
     onPromoteToQueue(source, item, true)
   }
 
@@ -202,6 +206,7 @@ final class AutoplayManager {
     activeRequestId = nil
     lastRequestedKey = nil
     state = .inactive
+    emitTrackChanged(nil)
   }
 
   private func stageInPlayer(player: AVQueuePlayer) {
@@ -232,6 +237,7 @@ final class AutoplayManager {
     activeRequestId = nil
     lastRequestedKey = nil
     state = .inactive
+    emitTrackChanged(nil)
 
     onPromoteToQueue(source, item, false)
   }
@@ -260,5 +266,12 @@ final class AutoplayManager {
   private func clearWaitTimeout() {
     waitTimeoutWorkItem?.cancel()
     waitTimeoutWorkItem = nil
+  }
+
+  private func emitTrackChanged(_ source: AudioSource?) {
+    if source == nil && !hasEmittedTrack { return }
+    hasEmittedTrack = source != nil
+    let payload: [String: Any] = ["track": source?.toEventDictionary() ?? NSNull()]
+    emitEvent("autoplayTrackChanged", payload)
   }
 }

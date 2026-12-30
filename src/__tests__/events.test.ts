@@ -3,6 +3,7 @@ import ExpoTrackPlayerModule from "../ExpoTrackPlayerModule";
 import { store } from "../state/store";
 import { Event, PlaybackState, RepeatMode } from "../types";
 import {
+  INTERNAL_AUTOPLAY_TRACK_CHANGED,
   INTERNAL_AUTOPLAY_TRACK_REQUESTED,
   INTERNAL_ICY_METADATA_RECEIVED,
   INTERNAL_IS_PLAYING_CHANGED,
@@ -221,6 +222,21 @@ describe("Events & Native Subscriptions Unit Tests", () => {
     });
 
     sub.remove();
+  });
+
+  test("updates store.autoplayTrack on INTERNAL_AUTOPLAY_TRACK_CHANGED and clears on stop()", () => {
+    const rec = { id: "rec-1", uri: "https://example.com/rec-1.mp3", title: "Recommended" };
+    expect(store.getAutoplayTrackSnapshot()).toBeNull();
+
+    emitNativeEvent(INTERNAL_AUTOPLAY_TRACK_CHANGED, { track: rec });
+    expect(store.getAutoplayTrackSnapshot()).toEqual(rec);
+
+    emitNativeEvent(INTERNAL_AUTOPLAY_TRACK_CHANGED, { track: null });
+    expect(store.getAutoplayTrackSnapshot()).toBeNull();
+
+    emitNativeEvent(INTERNAL_AUTOPLAY_TRACK_CHANGED, { track: rec });
+    TrackPlayer.stop();
+    expect(store.getAutoplayTrackSnapshot()).toBeNull();
   });
 
   test("subscribes and fires TrackChanged, QueueChanged, MetadataChanged, IcyMetadataReceived, PlaybackEnded, SleepTimerTriggered", () => {

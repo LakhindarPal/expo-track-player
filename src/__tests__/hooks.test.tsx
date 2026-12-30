@@ -12,6 +12,7 @@ import {
   useShuffleMode,
   useRepeatMode,
   useSleepTimer,
+  useAutoplayTrack,
 } from "../hooks";
 import { store } from "../state/store";
 import { PlaybackState, RepeatMode } from "../types";
@@ -194,5 +195,21 @@ describe("React Hooks Unit Tests (RNTL v14)", () => {
 
     await unmount();
     jest.useRealTimers();
+  });
+
+  test("useAutoplayTrack reflects preloaded autoplay track and clears to null", async () => {
+    const { result } = await renderHook(() => useAutoplayTrack());
+    expect(result.current).toBeNull();
+
+    const rec = { id: "auto-1", uri: "https://example.com/auto-1.mp3", title: "Up Next" };
+    await act(async () => {
+      store.updateAutoplayTrack(rec);
+    });
+    expect(result.current).toEqual(rec);
+
+    await act(async () => {
+      store.updateAutoplayTrack(null);
+    });
+    expect(result.current).toBeNull();
   });
 });

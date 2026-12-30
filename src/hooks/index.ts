@@ -9,3 +9,4 @@ export { usePlaybackOrder } from "./usePlaybackOrder";
 export { usePlaybackSpeed } from "./usePlaybackSpeed";
 export { useNowPlaying } from "./useNowPlaying";
 export { useSleepTimer } from "./useSleepTimer";
+export { useAutoplayTrack } from "./useAutoplayTrack";

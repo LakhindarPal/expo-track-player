@@ -886,23 +886,7 @@ class AudioPlaylist(
         emitEvent(
             "queueChanged",
             mapOf(
-                "tracks" to
-                    logicalSources.map {
-                        mapOf(
-                            "id" to it.id,
-                            "uri" to it.uri,
-                            "headers" to it.headers,
-                            "title" to it.title,
-                            "artist" to it.artist,
-                            "album" to it.album,
-                            "artwork" to it.artwork,
-                            "duration" to it.duration,
-                            "isLive" to it.isLive,
-                            "mimeType" to it.mimeType,
-                            "expiresAt" to it.expiresAt,
-                            "extras" to it.extras,
-                        )
-                    },
+                "tracks" to logicalSources.map { it.toEventMap() },
                 "playbackOrder" to getPlaybackOrderSnapshot(),
                 "currentIndex" to activeIdx,
                 "reason" to reason,

@@ -287,4 +287,53 @@ class AutoplayManagerTest {
         manager.onProgress(positionMs = 9_500L, durationMs = 0L, isPlaying = true, player = player)
         assertEquals(AutoplayManager.State.PRELOADING, manager.state)
     }
+
+    @Test
+    fun emitsAutoplayTrackChanged_onPreloadAndClear_withoutStagedOrWaitingNoise() {
+        fun trackEvents() = emittedEvents.filter { it.first == "autoplayTrackChanged" }
+
+        // Cancel when inactive emits nothing
+        manager.cancel(player)
+        assertTrue(trackEvents().isEmpty())
+
+        val req1 = requestAutoplay()
+        // Invalid media item emits nothing
+        createMediaItemOverride = { null }
+        manager.setAutoplayTrack(req1, track("bad"), player)
+        assertTrue(trackEvents().isEmpty())
+
+        // Valid preload emits track; staging/rollback does not re-emit; cancel emits null
+        createMediaItemOverride = { mockMediaItem }
+        manager.bumpQueueVersion()
+        val req2 = requestAutoplay()
+        val rec = track("rec")
+        manager.setAutoplayTrack(req2, rec, player)
+        assertEquals(1, trackEvents().size)
+        assertEquals("rec", (trackEvents()[0].second?.get("track") as? Map<*, *>)?.get("id"))
+
+        manager.onProgress(9_000L, 10_000L, true, player)
+        manager.onProgress(5_000L, 10_000L, true, player)
+        assertEquals(1, trackEvents().size)
+
+        manager.cancel(player)
+        assertEquals(2, trackEvents().size)
+        assertNull(trackEvents()[1].second?.get("track"))
+
+        // Waiting-for-next immediate promotion must not flash the track
+        manager.bumpQueueVersion()
+        val req3 = requestAutoplay()
+        manager.onManualNext(player)
+        manager.setAutoplayTrack(req3, track("instant"), player)
+        assertEquals(2, trackEvents().size)
+
+        // Staged transition emits null before promoting
+        manager.bumpQueueVersion()
+        val req4 = requestAutoplay()
+        manager.setAutoplayTrack(req4, track("staged-rec"), player)
+        manager.onProgress(9_000L, 10_000L, true, player)
+        manager.onStagedItemTransitioned()
+        assertEquals(4, trackEvents().size)
+        assertEquals("staged-rec", (trackEvents()[2].second?.get("track") as? Map<*, *>)?.get("id"))
+        assertNull(trackEvents()[3].second?.get("track"))
+    }
 }
