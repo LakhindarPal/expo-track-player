@@ -63,7 +63,7 @@ Configure `app.json` / `app.config.js`:
 ```
 
 - All three options default to `true`.
-- Setting `enableBackgroundPlayback: false` removes `TrackPlayerService` from `AndroidManifest.xml` even when `enableAndroidAuto` is `true` (Android Auto requires the background playback service).
+- Setting `enableBackgroundPlayback: false` disables Android Auto as well (logs a warning, skips `withAndroidAuto`, and removes `TrackPlayerService` and Android Auto manifest metadata, since Android Auto requires the background playback service).
 
 ## 2. Core Workflows
 
@@ -186,7 +186,7 @@ const sub = TrackPlayer.addEventListener(Event.TrackSourceRequested, async (even
 
 ## 3. Gotchas & Subtle Contracts
 
-- **Asset resolution gap:** `addTrack`, `addTracks`, `insertTrack`, `insertTracks`, `replaceTrack`, `replaceTracks`, `setQueue`, and `setAutoplayTrack` automatically resolve local `require(...)` numbers for `uri` and `artwork`, and `TrackSourceRequested`'s `event.resolve(...)` resolves local `require(...)` numbers for `uri`. **`setBrowseTree` and `updateMetadata` do NOT** — pass resolved string URIs there.
+- **Asset resolution:** `addTrack`, `addTracks`, `insertTrack`, `insertTracks`, `replaceTrack`, `replaceTracks`, `setQueue`, `setAutoplayTrack`, `updateMetadata` (`artwork`), and `setBrowseTree` (recursively across `artwork`, `track`, and `children`) automatically resolve local `require(...)` numbers. `TrackSourceRequested`'s `event.resolve(...)` also resolves local `require(...)` numbers for `uri`.
 - **Internal request-scoped callbacks:** Never call `setAutoplayTrack`, `resolveTrackSource`, or `setTrackSourceListenerEnabled` directly on `TrackPlayer` — they are internal bridge methods only. Use `event.setAutoplayTrack(...)` and `event.resolve(...)`. `TrackSourceRequested` is listener-gated (`0 ↔ 1` sync toggle, re-synced after `setup()`), so apps without a subscriber fail immediately without a 10s wait.
 - **Clamping & silent fallbacks:**
   - `seekTo(s)`: clamped to `[0, Infinity)`; non-finite ignored with warning.

@@ -99,6 +99,9 @@ class AudioPlaylist: NSObject, LockScreenPlayable {
   var lockScreenPlayer: AVPlayer { player }
   var isLive: Bool { queueManager.getCurrentSource()?.isLive ?? false }
   var isPlaying: Bool { player.timeControlStatus == .playing && player.rate > 0 }
+  private var shouldPreservePlayback: Bool {
+    isPlaying || player.timeControlStatus == .waitingToPlayAtSpecifiedRate
+  }
 
   var supportsNextTrack: Bool {
     queueManager.getNextQueueIndex() != nil ||
@@ -113,6 +116,7 @@ class AudioPlaylist: NSObject, LockScreenPlayable {
     get { player.volume }
     set {
       let clamped = max(0, min(1, newValue))
+      guard clamped != player.volume else { return }
       player.volume = clamped
       emitEvent("volumeChanged", ["volume": Double(clamped)])
     }
@@ -217,6 +221,7 @@ class AudioPlaylist: NSObject, LockScreenPlayable {
 
   func setPlaybackRate(_ rate: Float) {
     let clamped = max(0.1, min(2.0, rate))
+    guard clamped != currentRate else { return }
     currentRate = clamped
     player.defaultRate = clamped
     if isPlaying {
@@ -240,7 +245,7 @@ class AudioPlaylist: NSObject, LockScreenPlayable {
       if autoplayManager.onManualNext(player: player) { return }
     }
     guard let nextIdx = queueManager.getNextQueueIndex() else { return }
-    let shouldPlay = isPlaying
+    let shouldPlay = shouldPreservePlayback
     queueManager.advanceCursor()
     if let nextItem = playerItemsByIndex[nextIdx], player.items().dropFirst().first === nextItem {
       player.advanceToNextItem()
@@ -262,7 +267,7 @@ class AudioPlaylist: NSObject, LockScreenPlayable {
       Task { await seekTo(seconds: 0) }
       return
     }
-    let shouldPlay = isPlaying
+    let shouldPlay = shouldPreservePlayback
     queueManager.advanceCursorPrevious()
     syncPlayer(startingAt: prevIdx, autoplay: shouldPlay)
     emitTrackChanged(prevIdx, reason: "skipped-previous")
@@ -277,7 +282,7 @@ class AudioPlaylist: NSObject, LockScreenPlayable {
     autoplayManager.cancel(player: player)
     trackSourceManager.cancel()
     trackSourceManager.resetAttemptState()
-    let shouldPlay = isPlaying
+    let shouldPlay = shouldPreservePlayback
     queueManager.skipTo(actualIndex: index)
     syncPlayer(startingAt: index, autoplay: shouldPlay)
     emitTrackChanged(index, reason: "skipped-to")
@@ -359,7 +364,7 @@ class AudioPlaylist: NSObject, LockScreenPlayable {
     autoplayManager.cancel(player: player)
     let previousIndex = queueManager.currentTrackIndex
     let removedCurrent = previousIndex >= fromIndex && previousIndex < toIndex
-    let shouldPlay = isPlaying
+    let shouldPlay = shouldPreservePlayback
 
     queueManager.remove(from: fromIndex, to: toIndex)
     finishRangeMutation(
@@ -375,7 +380,7 @@ class AudioPlaylist: NSObject, LockScreenPlayable {
     autoplayManager.cancel(player: player)
     let previousIndex = queueManager.currentTrackIndex
     let replacedCurrent = previousIndex >= fromIndex && previousIndex < toIndex
-    let shouldPlay = isPlaying
+    let shouldPlay = shouldPreservePlayback
 
     queueManager.replace(from: fromIndex, to: toIndex, with: sources)
     finishRangeMutation(

@@ -74,7 +74,13 @@ import {
   INTERNAL_VOLUME_CHANGED,
 } from "./types/events";
 import { PlaybackState, RepeatMode } from "./types/options";
-import { resolveSource, resolveSourcePatch, resolveSources } from "./utils/resolveSource";
+import {
+  resolveBrowseTree,
+  resolveMetadata,
+  resolveSource,
+  resolveSourcePatch,
+  resolveSources,
+} from "./utils/resolveSource";
 
 export interface EventPayloadMap {
   [Event.PlaybackStateChanged]: PlaybackStateChangedEvent;
@@ -466,13 +472,7 @@ export const TrackPlayer = {
       console.warn("[expo-track-player] Invalid volume value:", volume);
       return;
     }
-    const previousVolume = store.getVolumeSnapshot();
-    const clamped = clamp(volume, 0, 1);
-    ExpoTrackPlayerModule.setVolume(clamped);
-    store.updateVolume(clamped);
-    if (previousVolume !== clamped) {
-      emit(Event.VolumeChanged, { previousVolume, currentVolume: clamped });
-    }
+    ExpoTrackPlayerModule.setVolume(clamp(volume, 0, 1));
   },
 
   setPlaybackSpeed(rate: number): void {
@@ -480,13 +480,7 @@ export const TrackPlayer = {
       console.warn("[expo-track-player] Invalid playback speed:", rate);
       return;
     }
-    const previousSpeed = store.getPlaybackSpeedSnapshot();
-    const clamped = clamp(rate, 0.1, 2.0);
-    ExpoTrackPlayerModule.setPlaybackSpeed(clamped);
-    store.updatePlaybackSpeed(clamped);
-    if (previousSpeed !== clamped) {
-      emit(Event.PlaybackSpeedChanged, { previousSpeed, currentSpeed: clamped });
-    }
+    ExpoTrackPlayerModule.setPlaybackSpeed(clamp(rate, 0.1, 2.0));
   },
 
   setRepeatMode(mode: RepeatMode): void {
@@ -725,7 +719,7 @@ export const TrackPlayer = {
 
   updateMetadata(metadata: AudioMetadata): void {
     if (metadata && typeof metadata === "object") {
-      ExpoTrackPlayerModule.updateMetadata(metadata);
+      ExpoTrackPlayerModule.updateMetadata(resolveMetadata(metadata));
     }
   },
 
@@ -748,7 +742,7 @@ export const TrackPlayer = {
       console.warn("[expo-track-player] setBrowseTree expected an array of nodes");
       return;
     }
-    ExpoTrackPlayerModule.setBrowseTree(tree);
+    ExpoTrackPlayerModule.setBrowseTree(resolveBrowseTree(tree));
   },
 
   addEventListener<E extends Event>(

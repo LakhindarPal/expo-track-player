@@ -17,6 +17,7 @@ import expo.modules.kotlin.AppContext
 import expo.modules.trackplayer.managers.BrowseTreeRepository
 import expo.modules.trackplayer.models.Metadata
 import expo.modules.trackplayer.models.RemoteControlConfig
+import expo.modules.trackplayer.models.SetQueueOptions
 import expo.modules.trackplayer.player.AudioPlaylist
 import expo.modules.trackplayer.player.LockScreenPlayable
 import java.lang.ref.WeakReference
@@ -423,9 +424,7 @@ class TrackPlayerService : MediaLibraryService() {
             BrowseTreeRepository.findPlayableSiblings(mediaId) ?: return false
         val playlist = currentPlayable as? AudioPlaylist ?: return false
         appContext?.mainQueue?.launch {
-            playlist.setQueue(tracks)
-            playlist.skipTo(startIndex)
-            playlist.play()
+            playlist.setQueue(tracks, SetQueueOptions(startIndex = startIndex, startPlaying = true))
         }
         return true
     }

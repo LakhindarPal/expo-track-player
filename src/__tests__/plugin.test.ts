@@ -210,4 +210,76 @@ describe("withTrackPlayer Config Plugin", () => {
       .manifest.application[0];
     expect(app.service).toEqual([]);
   });
+
+  test("skips Android Auto with warning when enableBackgroundPlayback is false and removes stale metadata", () => {
+    const warnSpy = jest.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      const result = withTrackPlayer({ name: "TestApp", slug: "test" } as never, {
+        enableBackgroundPlayback: false,
+        enableAndroidAuto: true,
+        enableCarPlay: false,
+      }) as MockConfig;
+
+      expect(warnSpy).toHaveBeenCalledWith(
+        expect.stringContaining("enableAndroidAuto requires enableBackgroundPlayback: true"),
+      );
+      expect(mockCapturedDangerousMods).toHaveLength(0);
+      const app = (
+        result.manifest as {
+          manifest: {
+            application: { service?: unknown[]; "meta-data"?: { $: Record<string, string> }[] }[];
+          };
+        }
+      ).manifest.application[0];
+      expect(app.service).toBeUndefined();
+      expect(app["meta-data"]).toBeUndefined();
+
+      // Re-running with enableBackgroundPlayback: false removes previously injected Android Auto meta-data
+      const withAuto = withTrackPlayer({ name: "TestApp", slug: "test" } as never);
+      const disabled = withTrackPlayer(withAuto as never, {
+        enableBackgroundPlayback: false,
+        enableAndroidAuto: true,
+        enableCarPlay: false,
+      }) as MockConfig;
+      const disabledApp = (
+        disabled.manifest as {
+          manifest: {
+            application: { service?: unknown[]; "meta-data"?: { $: Record<string, string> }[] }[];
+          };
+        }
+      ).manifest.application[0];
+      expect(disabledApp["meta-data"]).toEqual([]);
+      expect(disabledApp.service).toEqual([]);
+    } finally {
+      warnSpy.mockRestore();
+    }
+  });
+
+  test("updates existing TrackPlayerService exported flag and intent-filter when enableAndroidAuto changes", () => {
+    const withAuto = withTrackPlayer({ name: "TestApp", slug: "test" } as never);
+    const withoutAuto = withTrackPlayer(withAuto as never, {
+      enableBackgroundPlayback: true,
+      enableAndroidAuto: false,
+      enableCarPlay: false,
+    }) as MockConfig;
+
+    const app = (
+      withoutAuto.manifest as {
+        manifest: {
+          application: {
+            service?: {
+              $: Record<string, string>;
+              "intent-filter"?: { action: { $: Record<string, string> }[] }[];
+            }[];
+            "meta-data"?: { $: Record<string, string> }[];
+          }[];
+        };
+      }
+    ).manifest.application[0];
+    const service = app.service?.[0];
+    expect(service?.$["android:exported"]).toBe("false");
+    const actions = service?.["intent-filter"]?.[0].action.map((a) => a.$["android:name"]) ?? [];
+    expect(actions).not.toContain("android.media.browse.MediaBrowserService");
+    expect(app["meta-data"]).toEqual([]);
+  });
 });

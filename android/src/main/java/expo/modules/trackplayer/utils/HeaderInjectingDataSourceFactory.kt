@@ -6,56 +6,37 @@ import androidx.media3.datasource.DataSource
 import androidx.media3.datasource.DataSpec
 import androidx.media3.datasource.HttpDataSource
 import androidx.media3.datasource.TransferListener
-import java.util.concurrent.ConcurrentHashMap
-
-internal object MediaHeaders {
-    private val headersByUri = ConcurrentHashMap<String, Map<String, String>>()
-
-    fun set(uri: String, headers: Map<String, String>?) {
-        if (headers.isNullOrEmpty()) {
-            headersByUri.remove(uri)
-        } else {
-            headersByUri[uri] = headers
-        }
-    }
-
-    fun get(uri: String?): Map<String, String>? = uri?.let { headersByUri[it] }
-
-    fun remove(uri: String?) {
-        uri?.let { headersByUri.remove(it) }
-    }
-
-    fun clear() {
-        headersByUri.clear()
-    }
-}
 
 /**
- * Wraps an HTTP/DataSource factory and injects per-URI request headers registered in
- * [MediaHeaders].
+ * Wraps an HTTP/DataSource factory and injects immutable per-source request headers scoped to a
+ * single [androidx.media3.exoplayer.source.MediaSource].
  *
  * Uses explicit member forwarding instead of Kotlin `by` delegation so Java interface default
  * methods like [DataSource.getResponseHeaders] are preserved (required for ICY `icy-metaint`).
  */
 @UnstableApi
-internal class HeaderInjectingDataSourceFactory(private val upstreamFactory: DataSource.Factory) :
-    DataSource.Factory {
+internal class HeaderInjectingDataSourceFactory(
+    private val upstreamFactory: DataSource.Factory,
+    extraHeaders: Map<String, String>,
+) : DataSource.Factory {
+    private val headers: Map<String, String> = extraHeaders.toMap()
 
     override fun createDataSource(): DataSource {
-        return HeaderInjectingDataSource(upstreamFactory.createDataSource())
+        return HeaderInjectingDataSource(upstreamFactory.createDataSource(), headers)
     }
 
-    private class HeaderInjectingDataSource(private val delegate: DataSource) : DataSource {
+    private class HeaderInjectingDataSource(
+        private val delegate: DataSource,
+        private val extraHeaders: Map<String, String>,
+    ) : DataSource {
 
         override fun addTransferListener(transferListener: TransferListener) {
             delegate.addTransferListener(transferListener)
         }
 
         override fun open(dataSpec: DataSpec): Long {
-            val uriString = dataSpec.uri.toString()
-            val extraHeaders = MediaHeaders.get(uriString)
             val resolvedSpec =
-                if (!extraHeaders.isNullOrEmpty()) {
+                if (extraHeaders.isNotEmpty()) {
                     val merged = LinkedHashMap<String, String>(dataSpec.httpRequestHeaders)
                     merged.putAll(extraHeaders)
                     if (delegate is HttpDataSource) {

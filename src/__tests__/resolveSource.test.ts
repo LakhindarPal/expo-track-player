@@ -1,5 +1,11 @@
 import { Track } from "../types";
-import { resolveSource, resolveSourcePatch, resolveSources } from "../utils/resolveSource";
+import {
+  resolveBrowseTree,
+  resolveMetadata,
+  resolveSource,
+  resolveSourcePatch,
+  resolveSources,
+} from "../utils/resolveSource";
 
 jest.mock("react-native", () => ({
   Platform: { OS: "ios" },
@@ -111,5 +117,71 @@ describe("resolveSource Unit Tests & Edge Cases", () => {
       uri: undefined,
     }));
     expect(resolveSourcePatch({ uri: 78 })).toBeNull();
+  });
+
+  test("resolveMetadata resolves numeric artwork and removes it on failed resolution", () => {
+    expect(resolveMetadata({ title: "Song", artwork: 10 })).toEqual({
+      title: "Song",
+      artwork: "resolved-asset-10",
+    });
+    expect(resolveMetadata({ title: "Remote", artwork: "https://example.com/a.jpg" })).toEqual({
+      title: "Remote",
+      artwork: "https://example.com/a.jpg",
+    });
+
+    const { Image } = require("react-native");
+    (Image.resolveAssetSource as jest.Mock).mockImplementationOnce(() => ({ uri: "" }));
+    expect(resolveMetadata({ title: "Missing Art", artwork: 11 })).toEqual({
+      title: "Missing Art",
+    });
+  });
+
+  test("resolveBrowseTree resolves nested nodes, artwork, and tracks without dropping folders on failed tracks", () => {
+    expect(resolveBrowseTree(null as never)).toEqual([]);
+
+    const { Image } = require("react-native");
+    const { Asset } = require("expo-asset");
+    (Image.resolveAssetSource as jest.Mock).mockImplementationOnce(() => ({ uri: undefined }));
+    (Asset.fromModule as jest.Mock).mockImplementationOnce(() => ({
+      localUri: undefined,
+      uri: undefined,
+    }));
+
+    const resolved = resolveBrowseTree([
+      {
+        id: "broken-art-folder",
+        title: "Folder",
+        artwork: 5,
+        children: [
+          {
+            id: "broken-track",
+            title: "Broken",
+            track: { id: "t-bad", uri: 6 },
+          },
+          {
+            id: "valid-track",
+            title: "Valid",
+            artwork: 7,
+            track: { id: "t-ok", uri: 8, artwork: 9 },
+          },
+        ],
+      },
+    ]);
+
+    expect(resolved).toEqual([
+      {
+        id: "broken-art-folder",
+        title: "Folder",
+        children: [
+          { id: "broken-track", title: "Broken" },
+          {
+            id: "valid-track",
+            title: "Valid",
+            artwork: "resolved-asset-7",
+            track: { id: "t-ok", uri: "local-8", artwork: "resolved-asset-9" },
+          },
+        ],
+      },
+    ]);
   });
 });

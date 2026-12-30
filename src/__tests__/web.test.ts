@@ -377,14 +377,16 @@ describe("WebTrackPlayer & Web Helpers Comprehensive Tests", () => {
       speeds.push((e as { speed: number }).speed),
     );
 
-    player.setVolume(2);
+    player.setVolume(2); // clamps to 1 (unchanged from default 1 -> no emit)
     player.setVolume(-1);
     player.setVolume(0.5);
-    expect(volumes).toEqual([1, 0, 0.5]);
+    player.setVolume(0.5); // unchanged -> no emit
+    expect(volumes).toEqual([0, 0.5]);
 
     player.setPlaybackSpeed(5);
     player.setPlaybackSpeed(0.01);
     player.setPlaybackSpeed(1.25);
+    player.setPlaybackSpeed(1.25); // unchanged -> no emit
     expect(speeds).toEqual([2, 0.1, 1.25]);
   });
 
@@ -1337,5 +1339,63 @@ describe("WebTrackPlayer & Web Helpers Comprehensive Tests", () => {
     });
     expect(activeAudio().src).toBe("https://example.com/lazy-resolved.mp3");
     expect(playSpy).toHaveBeenCalledTimes(1);
+  });
+
+  test("WebTrackPlayer preserves playWhenReady on skipTo/next/previous and ignores transient pause during autoplay load", () => {
+    installMockAudio();
+    const player = new WebTrackPlayer();
+    const activeAudio = () =>
+      MockAudio.instances.find((inst) => inst.listenerCount("playing") > 0) ??
+      MockAudio.instances[0];
+    const totalPlayCalls = () =>
+      MockAudio.instances.reduce((sum, inst) => sum + inst.play.mock.calls.length, 0);
+    const clearPlayCalls = () => MockAudio.instances.forEach((inst) => inst.play.mockClear());
+
+    player.setQueue([
+      { id: "t0", uri: "https://example.com/0.mp3" },
+      { id: "t1", uri: "https://example.com/1.mp3" },
+      { id: "t2", uri: "https://example.com/2.mp3" },
+    ]);
+
+    // Paused skipTo / next / previous must NOT call play()
+    player.skipTo(1);
+    expect(activeAudio().src).toBe("https://example.com/1.mp3");
+    expect(totalPlayCalls()).toBe(0);
+
+    player.next();
+    expect(activeAudio().src).toBe("https://example.com/2.mp3");
+    expect(totalPlayCalls()).toBe(0);
+
+    player.previous();
+    expect(activeAudio().src).toBe("https://example.com/1.mp3");
+    expect(totalPlayCalls()).toBe(0);
+
+    // Playing (including buffering after play()) preserves autoplay across skipTo / next
+    player.play();
+    expect(totalPlayCalls()).toBe(1);
+    clearPlayCalls();
+
+    // Simulate transient queued pause emitted by <audio>.load() during an autoplay switch
+    player.skipTo(2);
+    expect(totalPlayCalls()).toBe(1);
+    activeAudio().ended = false;
+    activeAudio().dispatch("pause");
+
+    // Subsequent skipTo must STILL autoplay because transient pause did not clobber playWhenReady
+    clearPlayCalls();
+    player.skipTo(0);
+    expect(totalPlayCalls()).toBe(1);
+
+    // Once playing starts, an external pause DOES clear playWhenReady
+    activeAudio().dispatch("playing");
+    activeAudio().dispatch("pause");
+    clearPlayCalls();
+    player.skipTo(1);
+    expect(totalPlayCalls()).toBe(0);
+
+    // Cold-start end/repeat still auto-plays when paused previously
+    player.setRepeatMode(RepeatMode.Track);
+    activeAudio().dispatch("ended");
+    expect(totalPlayCalls()).toBe(1);
   });
 });

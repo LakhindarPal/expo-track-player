@@ -171,14 +171,20 @@ describe("Events & Native Subscriptions Unit Tests", () => {
       currentMode: RepeatMode.Autoplay,
     });
 
-    // Calling setVolume / setPlaybackSpeed emits once; native echo with same value is deduped
+    // Calling setVolume / setPlaybackSpeed does not emit optimistically; waits for native/web event and dedupes
     TrackPlayer.setVolume(0.8);
+    expect(volumeListener).toHaveBeenCalledTimes(1);
+    expect(store.getVolumeSnapshot()).toBe(0.4);
+    emitNativeEvent(INTERNAL_VOLUME_CHANGED, { volume: 0.8 });
     expect(volumeListener).toHaveBeenCalledTimes(2);
     expect(volumeListener).toHaveBeenLastCalledWith({ previousVolume: 0.4, currentVolume: 0.8 });
     emitNativeEvent(INTERNAL_VOLUME_CHANGED, { volume: 0.8 });
     expect(volumeListener).toHaveBeenCalledTimes(2);
 
     TrackPlayer.setPlaybackSpeed(0.75);
+    expect(speedListener).toHaveBeenCalledTimes(1);
+    expect(store.getPlaybackSpeedSnapshot()).toBe(1.5);
+    emitNativeEvent(INTERNAL_PLAYBACK_SPEED_CHANGED, { speed: 0.75 });
     expect(speedListener).toHaveBeenCalledTimes(2);
     expect(speedListener).toHaveBeenLastCalledWith({ previousSpeed: 1.5, currentSpeed: 0.75 });
     emitNativeEvent(INTERNAL_PLAYBACK_SPEED_CHANGED, { speed: 0.75 });

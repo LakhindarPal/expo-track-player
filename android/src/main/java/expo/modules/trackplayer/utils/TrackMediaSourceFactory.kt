@@ -12,36 +12,43 @@ import expo.modules.trackplayer.models.AudioSource
 
 @UnstableApi
 class TrackMediaSourceFactory(
-    context: Context,
-    baseDataSourceFactory: DataSource.Factory,
+    private val context: Context,
+    private val baseDataSourceFactory: DataSource.Factory,
 ) : MediaSource.Factory {
 
-    private val delegateFactory =
-        DefaultMediaSourceFactory(context)
-            .setDataSourceFactory(HeaderInjectingDataSourceFactory(baseDataSourceFactory))
-
-    override fun createMediaSource(mediaItem: MediaItem): MediaSource {
-        val source = mediaItem.localConfiguration?.tag as? AudioSource
-        val uriKey = mediaItem.localConfiguration?.uri?.toString()
-        if (uriKey != null && source != null) {
-            MediaHeaders.set(uriKey, source.headers)
-        }
-        return delegateFactory.createMediaSource(mediaItem)
+    private var drmSessionManagerProvider: DrmSessionManagerProvider? = null
+    private var loadErrorHandlingPolicy: LoadErrorHandlingPolicy? = null
+    private val supportedContentTypes: IntArray by lazy {
+        DefaultMediaSourceFactory(context).supportedTypes
     }
 
-    override fun getSupportedTypes(): IntArray = delegateFactory.supportedTypes
+    override fun createMediaSource(mediaItem: MediaItem): MediaSource {
+        val headers = (mediaItem.localConfiguration?.tag as? AudioSource)?.headers
+        val dataSourceFactory =
+            if (!headers.isNullOrEmpty()) {
+                HeaderInjectingDataSourceFactory(baseDataSourceFactory, headers)
+            } else {
+                baseDataSourceFactory
+            }
+        val factory = DefaultMediaSourceFactory(context).setDataSourceFactory(dataSourceFactory)
+        drmSessionManagerProvider?.let(factory::setDrmSessionManagerProvider)
+        loadErrorHandlingPolicy?.let(factory::setLoadErrorHandlingPolicy)
+        return factory.createMediaSource(mediaItem)
+    }
+
+    override fun getSupportedTypes(): IntArray = supportedContentTypes
 
     override fun setDrmSessionManagerProvider(
         drmSessionManagerProvider: DrmSessionManagerProvider
     ): MediaSource.Factory {
-        delegateFactory.setDrmSessionManagerProvider(drmSessionManagerProvider)
+        this.drmSessionManagerProvider = drmSessionManagerProvider
         return this
     }
 
     override fun setLoadErrorHandlingPolicy(
         loadErrorHandlingPolicy: LoadErrorHandlingPolicy
     ): MediaSource.Factory {
-        delegateFactory.setLoadErrorHandlingPolicy(loadErrorHandlingPolicy)
+        this.loadErrorHandlingPolicy = loadErrorHandlingPolicy
         return this
     }
 }

@@ -146,10 +146,10 @@ describe("TrackPlayer API Detailed Methods & Edge Cases Unit Tests", () => {
     expect(store.getQueueSnapshot()).toEqual([]);
   });
 
-  test("setVolume() clamps valid values, updates store, and warns on invalid inputs", () => {
+  test("setVolume() clamps valid values, defers store update to native event, and warns on invalid inputs", () => {
     TrackPlayer.setVolume(0.8);
     expect(ExpoTrackPlayerModule.setVolume).toHaveBeenCalledWith(0.8);
-    expect(store.getVolumeSnapshot()).toBe(0.8);
+    expect(store.getVolumeSnapshot()).toBe(1.0);
 
     TrackPlayer.setVolume(2.0);
     expect(ExpoTrackPlayerModule.setVolume).toHaveBeenCalledWith(1.0);
@@ -196,10 +196,10 @@ describe("TrackPlayer API Detailed Methods & Edge Cases Unit Tests", () => {
     expect(ExpoTrackPlayerModule.reshuffle).toHaveBeenCalledWith([0, 1]);
   });
 
-  test("setPlaybackSpeed() clamps valid rates, updates store, and warns on invalid rates", () => {
+  test("setPlaybackSpeed() clamps valid rates, defers store update to native event, and warns on invalid rates", () => {
     TrackPlayer.setPlaybackSpeed(1.5);
     expect(ExpoTrackPlayerModule.setPlaybackSpeed).toHaveBeenCalledWith(1.5);
-    expect(store.getPlaybackSpeedSnapshot()).toBe(1.5);
+    expect(store.getPlaybackSpeedSnapshot()).toBe(1.0);
 
     TrackPlayer.setPlaybackSpeed(0.05);
     expect(ExpoTrackPlayerModule.setPlaybackSpeed).toHaveBeenCalledWith(0.1);
@@ -314,6 +314,57 @@ describe("TrackPlayer API Detailed Methods & Edge Cases Unit Tests", () => {
 
     TrackPlayer.clearSleepTimer();
     expect(ExpoTrackPlayerModule.clearSleepTimer).toHaveBeenCalled();
+  });
+
+  test("updateMetadata and setBrowseTree resolve local numeric assets before forwarding", () => {
+    const { Image } = require("react-native");
+    const { Asset } = require("expo-asset");
+    const origResolveArtwork = Image.resolveAssetSource;
+    const origFromModule = Asset.fromModule;
+    Image.resolveAssetSource = jest.fn((id: number) => ({ uri: `asset-img-${id}` }));
+    Asset.fromModule = jest.fn((id: number) => ({ localUri: `local-audio-${id}` }));
+
+    try {
+      TrackPlayer.updateMetadata({ title: "T", artwork: 12 });
+      expect(ExpoTrackPlayerModule.updateMetadata).toHaveBeenCalledWith({
+        title: "T",
+        artwork: "asset-img-12",
+      });
+
+      TrackPlayer.setBrowseTree([
+        {
+          id: "folder",
+          title: "Folder",
+          artwork: 21,
+          children: [
+            {
+              id: "item",
+              title: "Song",
+              artwork: 22,
+              track: { id: "s1", uri: 33, artwork: 44 },
+            },
+          ],
+        },
+      ]);
+      expect(ExpoTrackPlayerModule.setBrowseTree).toHaveBeenCalledWith([
+        {
+          id: "folder",
+          title: "Folder",
+          artwork: "asset-img-21",
+          children: [
+            {
+              id: "item",
+              title: "Song",
+              artwork: "asset-img-22",
+              track: { id: "s1", uri: "local-audio-33", artwork: "asset-img-44" },
+            },
+          ],
+        },
+      ]);
+    } finally {
+      Image.resolveAssetSource = origResolveArtwork;
+      Asset.fromModule = origFromModule;
+    }
   });
 
   test("additional invalid-input warnings, fallbacks, and listener edge cases", async () => {

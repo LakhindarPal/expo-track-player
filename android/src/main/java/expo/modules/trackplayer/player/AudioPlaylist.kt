@@ -26,7 +26,6 @@ import expo.modules.trackplayer.models.SetQueueOptions
 import expo.modules.trackplayer.models.SetupOptions
 import expo.modules.trackplayer.models.TrackSourcePatch
 import expo.modules.trackplayer.service.AudioPlaybackServiceConnection
-import expo.modules.trackplayer.utils.MediaHeaders
 import expo.modules.trackplayer.utils.StreamMetadataExtractor
 import expo.modules.trackplayer.utils.TrackMediaSourceFactory
 import expo.modules.trackplayer.utils.buildBasicMediaSession
@@ -420,11 +419,15 @@ class AudioPlaylist(
         }
 
     fun setVolume(volume: Float) {
-        player.volume = volume.coerceIn(0f, 1f)
+        val clamped = volume.coerceIn(0f, 1f)
+        if (player.volume == clamped) return
+        player.volume = clamped
     }
 
     fun setPlaybackRate(rate: Float) {
-        player.setPlaybackSpeed(rate.coerceIn(0.1f, 2.0f))
+        val clamped = rate.coerceIn(0.1f, 2.0f)
+        if (player.playbackParameters.speed == clamped) return
+        player.setPlaybackSpeed(clamped)
     }
 
     fun setShuffleMode(enabled: Boolean) {
@@ -666,7 +669,6 @@ class AudioPlaylist(
             player.stop()
             logicalSources.clear()
             player.clearMediaItems()
-            MediaHeaders.clear()
             resetActiveTrack()
             playbackSessionActive = false
             autoplayManager.bumpQueueVersion()

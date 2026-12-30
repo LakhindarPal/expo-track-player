@@ -12,6 +12,7 @@ import { withCarPlay } from "./withCarPlay";
 const pkg = require("../../package.json");
 
 const PLAYBACK_SERVICE_NAME = "expo.modules.trackplayer.service.TrackPlayerService";
+const ANDROID_AUTO_META_NAME = "com.google.android.gms.car.application";
 
 export type Props = {
   /**
@@ -35,11 +36,18 @@ const withTrackPlayer: ConfigPlugin<Props | void> = (
   config,
   { enableBackgroundPlayback = true, enableAndroidAuto = true, enableCarPlay = true } = {},
 ) => {
+  if (enableAndroidAuto && !enableBackgroundPlayback) {
+    console.warn(
+      "[expo-track-player] enableAndroidAuto requires enableBackgroundPlayback: true. Skipping Android Auto configuration.",
+    );
+  }
+  const androidAutoEnabled = enableAndroidAuto && enableBackgroundPlayback;
+
   if (enableCarPlay) {
     config = withCarPlay(config);
   }
 
-  if (enableAndroidAuto) {
+  if (androidAutoEnabled) {
     config = withAndroidAuto(config);
   }
 
@@ -89,6 +97,9 @@ const withTrackPlayer: ConfigPlugin<Props | void> = (
             application.service = [];
           }
           application.service.push(serviceDefinition);
+        } else {
+          existingService.$ = serviceDefinition.$;
+          existingService["intent-filter"] = serviceDefinition["intent-filter"];
         }
       } else {
         if (application.service && existingService) {
@@ -102,7 +113,7 @@ const withTrackPlayer: ConfigPlugin<Props | void> = (
     toggleService(PLAYBACK_SERVICE_NAME, enableBackgroundPlayback, {
       $: {
         "android:name": PLAYBACK_SERVICE_NAME,
-        "android:exported": enableAndroidAuto ? "true" : "false",
+        "android:exported": androidAutoEnabled ? "true" : "false",
         "android:foregroundServiceType": "mediaPlayback",
       },
       "intent-filter": [
@@ -110,13 +121,19 @@ const withTrackPlayer: ConfigPlugin<Props | void> = (
           action: [
             { $: { "android:name": "androidx.media3.session.MediaSessionService" } },
             { $: { "android:name": "androidx.media3.session.MediaLibraryService" } },
-            ...(enableAndroidAuto
+            ...(androidAutoEnabled
               ? [{ $: { "android:name": "android.media.browse.MediaBrowserService" } }]
               : []),
           ],
         },
       ],
     });
+
+    if (!androidAutoEnabled && application["meta-data"]) {
+      application["meta-data"] = application["meta-data"].filter(
+        (meta) => meta.$?.["android:name"] !== ANDROID_AUTO_META_NAME,
+      );
+    }
 
     return config;
   });
