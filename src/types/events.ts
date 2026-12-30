@@ -23,33 +23,54 @@ import type {
   TrackSourceRequestedReason,
 } from "./options";
 
-/**
- * Enum of all public events emitted by expo-track-player.
- */
+/** Public events emitted by {@link TrackPlayer.addEventListener}. */
 export const Event = {
+  /** Fired when the playback lifecycle state changes. */
   PlaybackStateChanged: "player-state-changed",
+  /** Fired when active playback starts or stops (`isPlaying` toggles). */
   IsPlayingChanged: "is-playing-changed",
+  /** Fired when the active track or its canonical queue index changes. */
   TrackChanged: "track-changed",
+  /** Fired when playback finishes the last item in `playbackOrder`. */
   PlaybackEnded: "playback-ended",
+  /** Fired when playback encounters a network, decoding, timeout, or unknown error. */
   PlaybackError: "playback-error",
+  /** Fired whenever the logical queue or its playback order changes. */
   QueueChanged: "queue-changed",
+  /** Fired when active display metadata updates (track switch, manual update, or ICY merge). */
   MetadataChanged: "metadata-changed",
+  /** Fired when `repeatMode` changes. */
   RepeatModeChanged: "repeat-mode-changed",
+  /** Fired when `shuffleMode` is toggled on or off. */
   ShuffleModeChanged: "shuffle-mode-changed",
+  /** Fired when playback speed changes. */
   PlaybackSpeedChanged: "playback-speed-changed",
+  /** Fired when output volume changes. */
   VolumeChanged: "volume-changed",
+  /** Fired when live ICY/timed metadata is extracted from the active stream. */
   IcyMetadataReceived: "icy-metadata-received",
+  /** Fired when a duration or track-count sleep timer expires and pauses playback. */
   SleepTimerTriggered: "sleep-timer-triggered",
+  /** Fired in `RepeatMode.Autoplay` when entering the last track in `playbackOrder`. */
   AutoplayTrackRequested: "autoplay-track-requested",
+  /** Fired when a track URI is missing, expiring/expired, or fails with a retryable auth/gone error. */
   TrackSourceRequested: "track-source-requested",
 
+  /** Fired when the user triggers play from system/lock-screen/headphone controls. */
   RemotePlay: "remote-play",
+  /** Fired when the user triggers pause from system/lock-screen/headphone controls. */
   RemotePause: "remote-pause",
+  /** Fired when the user triggers next track from system/lock-screen/headphone controls. */
   RemoteNext: "remote-next",
+  /** Fired when the user triggers previous track from system/lock-screen/headphone controls. */
   RemotePrevious: "remote-previous",
+  /** Fired when the user scrubs to a position from system/lock-screen controls. */
   RemoteSeek: "remote-seek",
+  /** Fired when the user triggers jump forward from system/lock-screen controls. */
   RemoteForward: "remote-jump-forward",
+  /** Fired when the user triggers jump backward from system/lock-screen controls. */
   RemoteBackward: "remote-jump-backward",
+  /** Fired when the user triggers stop from system/lock-screen controls. */
   RemoteStop: "remote-stop",
 } as const;
 

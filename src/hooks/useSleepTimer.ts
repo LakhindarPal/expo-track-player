@@ -6,6 +6,10 @@ import { store } from "../state/store";
 
 const noopSubscribe = () => () => {};
 
+/**
+ * Returns the active {@link SleepTimerState}, or `null` when no timer is armed.
+ * Duration timers tick every second via a shared store interval; track timers hold without polling.
+ */
 export function useSleepTimer(): SleepTimerState | null {
   const timer = useSyncExternalStore(
     store.subscribe,

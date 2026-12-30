@@ -71,6 +71,7 @@ import {
   resolveSources,
 } from "./utils/resolveSource";
 
+/** Maps each public {@link Event} name to the payload type passed to its listener. */
 export interface EventPayloadMap {
   [Event.PlaybackStateChanged]: PlaybackStateChangedEvent;
   [Event.IsPlayingChanged]: IsPlayingChangedEvent;
@@ -405,7 +406,12 @@ export function _resetSetupStateForTesting(): void {
   setupPromise = null;
 }
 
+/**
+ * Primary playback controller for `expo-track-player`.
+ * Call {@link TrackPlayer.setup} once before issuing playback or queue commands.
+ */
 export const TrackPlayer = {
+  /** Initializes the underlying native/web player and attaches internal event listeners. Safe to call multiple times (idempotent). */
   async setup(options: SetupOptions = {}): Promise<void> {
     if (isSetup) {
       return;
@@ -434,11 +440,16 @@ export const TrackPlayer = {
     return setupPromise;
   },
 
+  /** Starts or resumes playback of the active track (or first track in `playbackOrder` if none is active). */
   play: (): void => ExpoTrackPlayerModule.play(),
+  /** Pauses playback without clearing the queue or sleep timer. */
   pause: (): void => ExpoTrackPlayerModule.pause(),
+  /** Skips to the next track in `playbackOrder` (or promotes/waits for autoplay at the tail). */
   next: (): void => ExpoTrackPlayerModule.next(),
+  /** Restarts the current track if past `3s`; otherwise skips to the previous track in `playbackOrder`. */
   previous: (): void => ExpoTrackPlayerModule.previous(),
 
+  /** Seeks the active track to `seconds` (clamped to `>= 0`). Non-finite values are ignored with a warning. */
   seekTo(seconds: number): void {
     if (!isFiniteNumber(seconds)) {
       console.warn("[expo-track-player] Invalid seek position:", seconds);
@@ -447,6 +458,7 @@ export const TrackPlayer = {
     ExpoTrackPlayerModule.seekTo(clamp(seconds, 0, Infinity));
   },
 
+  /** Jumps to canonical queue `index`, preserving current playback intent (`playWhenReady`). */
   skipTo(index: number): void {
     if (!isNonNegInt(index)) {
       console.warn("[expo-track-player] Invalid index for skipTo:", index);
@@ -455,6 +467,7 @@ export const TrackPlayer = {
     ExpoTrackPlayerModule.skipTo(index);
   },
 
+  /** Stops playback, clears the queue, cancels any active sleep timer and autoplay preload, and resets state to `Idle`. */
   stop(): void {
     ExpoTrackPlayerModule.stop();
     store.updatePlaybackState(PlaybackState.Idle);
@@ -466,6 +479,7 @@ export const TrackPlayer = {
     store.updateAutoplayTrack(null);
   },
 
+  /** Sets output volume clamped to `[0, 1]`. Store updates once native/web confirms the change. */
   setVolume(volume: number): void {
     if (!isFiniteNumber(volume)) {
       console.warn("[expo-track-player] Invalid volume value:", volume);
@@ -474,6 +488,7 @@ export const TrackPlayer = {
     ExpoTrackPlayerModule.setVolume(clamp(volume, 0, 1));
   },
 
+  /** Sets playback rate clamped to `[0.1, 2.0]`. Store updates once native/web confirms the change. */
   setPlaybackSpeed(rate: number): void {
     if (!isFiniteNumber(rate)) {
       console.warn("[expo-track-player] Invalid playback speed:", rate);
@@ -482,19 +497,23 @@ export const TrackPlayer = {
     ExpoTrackPlayerModule.setPlaybackSpeed(clamp(rate, 0.1, 2.0));
   },
 
+  /** Sets the active {@link RepeatMode}. Invalid values fall back to `RepeatMode.None`. */
   setRepeatMode(mode: RepeatMode): void {
     ExpoTrackPlayerModule.setRepeatMode(VALID_REPEAT_MODES.has(mode) ? mode : RepeatMode.None);
   },
 
+  /** Enables or disables shuffle playback order, pinning the active track at `playbackOrder[0]` when enabled. */
   setShuffleMode: (enabled: boolean): void =>
     ExpoTrackPlayerModule.setShuffleMode(Boolean(enabled)),
 
+  /** Configures lock-screen, notification, and headphone transport controls. */
   setRemoteControls(options: RemoteControlConfig): void {
     if (options && typeof options === "object") {
       ExpoTrackPlayerModule.setRemoteControls(options);
     }
   },
 
+  /** Appends a single track to the end of the queue. */
   addTrack(track: Track): void {
     const resolved = resolveAndValidateTrack("addTrack", track);
     if (resolved) {
@@ -502,6 +521,7 @@ export const TrackPlayer = {
     }
   },
 
+  /** Appends multiple tracks to the end of the queue. */
   addTracks(tracks: Track[]): void {
     if (!Array.isArray(tracks)) {
       console.warn("[expo-track-player] addTracks expected an array of tracks");
@@ -510,6 +530,7 @@ export const TrackPlayer = {
     ExpoTrackPlayerModule.addTracks(resolveSources(tracks));
   },
 
+  /** Inserts a single track at canonical queue `index` (clamped to `[0, queue.length]`). */
   insertTrack(index: number, track: Track): void {
     const resolved = resolveAndValidateTrack("insertTrack", track);
     if (resolved) {
@@ -517,6 +538,7 @@ export const TrackPlayer = {
     }
   },
 
+  /** Inserts multiple tracks starting at canonical queue `index` (clamped to `[0, queue.length]`). */
   insertTracks(index: number, tracks: Track[]): void {
     if (!Array.isArray(tracks)) {
       console.warn("[expo-track-player] insertTracks expected an array of tracks");
@@ -525,6 +547,7 @@ export const TrackPlayer = {
     ExpoTrackPlayerModule.insertTracks(normIndex(index), resolveSources(tracks));
   },
 
+  /** Removes the track at canonical queue `index`. */
   removeTrack(index: number): void {
     if (!isNonNegInt(index)) {
       console.warn("[expo-track-player] Invalid track index for removeTrack:", index);
@@ -540,6 +563,7 @@ export const TrackPlayer = {
     }
   },
 
+  /** Replaces the track at canonical queue `index`. */
   replaceTrack(index: number, track: Track): void {
     if (!isNonNegInt(index)) {
       console.warn("[expo-track-player] Invalid track index for replaceTrack:", index);
@@ -563,6 +587,7 @@ export const TrackPlayer = {
     ExpoTrackPlayerModule.replaceTracks(fromIndex, toIndex, resolveSources(tracks));
   },
 
+  /** Moves the track at `fromIndex` to `toIndex`, remapping `currentIndex` and `playbackOrder`. */
   moveTrack(fromIndex: number, toIndex: number): void {
     if (!isNonNegInt(fromIndex) || !isNonNegInt(toIndex)) {
       console.warn("[expo-track-player] Invalid indices for moveTrack:", fromIndex, toIndex);
@@ -573,6 +598,10 @@ export const TrackPlayer = {
     }
   },
 
+  /**
+   * Re-shuffles the queue and enables shuffle mode (no-op when the queue is empty).
+   * Pass a permutation `order` of `[0..queue.length - 1]` to apply an explicit playback order.
+   */
   reshuffle(order?: number[]): void {
     const queueLength = store.getQueueSnapshot().length;
     const validOrder = Array.isArray(order)
@@ -585,6 +614,7 @@ export const TrackPlayer = {
     );
   },
 
+  /** Replaces the entire queue. Use `options.startIndex` and `options.startPlaying` to atomically select and start a track. */
   setQueue(tracks: Track[], options?: SetQueueOptions): void {
     if (!Array.isArray(tracks)) {
       console.warn("[expo-track-player] setQueue expected an array of tracks");
@@ -608,8 +638,10 @@ export const TrackPlayer = {
     ExpoTrackPlayerModule.setQueue(resolved, sanitized);
   },
 
+  /** Removes all tracks, cancels any active sleep timer and autoplay preload, and resets playback to `Idle`. */
   clearQueue: (): void => ExpoTrackPlayerModule.clearQueue(),
 
+  /** Captures a serializable, detached {@link PlaybackSnapshot} of queue and playback settings (excluding sleep timer and live ICY overrides). */
   getSnapshot(): PlaybackSnapshot {
     const queue = store.getQueueSnapshot().map((track) => ({ ...track }));
     const shuffleMode = store.getShuffleModeSnapshot();
@@ -639,6 +671,7 @@ export const TrackPlayer = {
     };
   },
 
+  /** Restores a full or partial {@link PlaybackSnapshot} while keeping playback paused. Invalid or unsupported-version inputs are ignored safely. */
   restoreSnapshot(snapshot?: Partial<PlaybackSnapshot> | null): void {
     if (!snapshot || typeof snapshot !== "object" || Array.isArray(snapshot)) {
       return;
@@ -723,12 +756,19 @@ export const TrackPlayer = {
     }
   },
 
+  /** Overrides the active track's displayed metadata in system controls and `useNowPlaying().track` without mutating the queue entry. */
   updateMetadata(metadata: AudioMetadata): void {
     if (metadata && typeof metadata === "object") {
       ExpoTrackPlayerModule.updateMetadata(resolveMetadata(metadata));
     }
   },
 
+  /**
+   * Arms a sleep timer that pauses playback and emits `Event.SleepTimerTriggered`.
+   * Pass `{ duration }` (seconds, wall-clock) or `{ afterTracks }` (floored natural track completions).
+   * Empty, both-provided, or invalid inputs call {@link TrackPlayer.clearSleepTimer}.
+   * Replaces any previously active timer atomically.
+   */
   setSleepTimer(target: SleepTimerInput): void {
     if (!target || typeof target !== "object" || Array.isArray(target)) {
       this.clearSleepTimer();
@@ -775,11 +815,13 @@ export const TrackPlayer = {
     this.clearSleepTimer();
   },
 
+  /** Cancels any active sleep timer without emitting `Event.SleepTimerTriggered`. */
   clearSleepTimer(): void {
     store.updateSleepTimer(null);
     ExpoTrackPlayerModule.clearSleepTimer();
   },
 
+  /** Publishes the browsable media tree for Android Auto and CarPlay (no-op on Web). */
   setBrowseTree(tree: BrowseNode[]): void {
     if (!Array.isArray(tree)) {
       console.warn("[expo-track-player] setBrowseTree expected an array of nodes");
@@ -788,6 +830,10 @@ export const TrackPlayer = {
     ExpoTrackPlayerModule.setBrowseTree(resolveBrowseTree(tree));
   },
 
+  /**
+   * Subscribes to a public {@link Event} and returns `{ remove() }` to unsubscribe.
+   * Attaching the first `Event.TrackSourceRequested` listener enables lazy/expiring source resolution natively.
+   */
   addEventListener<E extends Event>(
     event: E,
     listener: (data: EventPayloadMap[E]) => void,
