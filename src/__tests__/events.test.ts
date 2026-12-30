@@ -23,6 +23,7 @@ import {
   INTERNAL_REMOTE_STOP,
   INTERNAL_REPEAT_MODE_CHANGED,
   INTERNAL_SHUFFLE_MODE_CHANGED,
+  INTERNAL_SLEEP_TIMER_CHANGED,
   INTERNAL_SLEEP_TIMER_COMPLETE,
   INTERNAL_STATE_CHANGED,
   INTERNAL_TRACK_CHANGED,
@@ -53,6 +54,7 @@ jest.mock("../ExpoTrackPlayerModule", () => ({
   clearQueue: jest.fn(),
   updateMetadata: jest.fn(),
   setSleepTimer: jest.fn(),
+  setSleepTimerTracks: jest.fn(),
   clearSleepTimer: jest.fn(),
   setBrowseTree: jest.fn(),
   setAutoplayTrack: jest.fn(),
@@ -280,9 +282,17 @@ describe("Events & Native Subscriptions Unit Tests", () => {
     emitNativeEvent(INTERNAL_PLAYBACK_ENDED, { track: 0 });
     expect(endedListener).toHaveBeenCalledWith({ lastIndex: 0, lastTrack: tracks[0] });
 
+    emitNativeEvent(INTERNAL_SLEEP_TIMER_CHANGED, {
+      timer: { mode: "tracks", remainingTracks: 2 },
+    });
+    expect(store.getSleepTimerSnapshot()).toEqual({ mode: "tracks", remainingTracks: 2 });
+
+    emitNativeEvent(INTERNAL_SLEEP_TIMER_COMPLETE, { mode: "tracks" });
+    expect(timerListener).toHaveBeenCalledWith({ mode: "tracks" });
+    expect(store.getSleepTimerSnapshot()).toBeNull();
+
     emitNativeEvent(INTERNAL_SLEEP_TIMER_COMPLETE, {});
-    expect(timerListener).toHaveBeenCalled();
-    expect(store.getSleepTimerEndSnapshot()).toBeNull();
+    expect(timerListener).toHaveBeenLastCalledWith({ mode: "duration" });
   });
 
   test("subscribes and fires all canonical Remote events", () => {

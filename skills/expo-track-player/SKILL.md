@@ -182,7 +182,7 @@ const sub = TrackPlayer.addEventListener(Event.TrackSourceRequested, async (even
 ### Android Auto, CarPlay & Sleep Timer
 
 - Provide a nested `BrowseNode[]` tree via `TrackPlayer.setBrowseTree(tree)`.
-- `TrackPlayer.setSleepTimer(seconds)` pauses playback on expiry and emits `Event.SleepTimerTriggered`. Passing `<= 0` or a non-finite number clears the timer. `useSleepTimer()` returns remaining **seconds** (updating every 1s) or `-1` when inactive.
+- `TrackPlayer.setSleepTimer({ duration })` starts a wall-clock countdown (keeps ticking while paused); `TrackPlayer.setSleepTimer({ afterTracks })` floors the count and pauses natively before advancing/repeating/promoting autoplay when it hits `0`. Invalid, empty, or both-provided inputs call `clearSleepTimer()`. `Event.SleepTimerTriggered` emits `{ mode: "duration" | "tracks" }`. `useSleepTimer()` returns `SleepTimerState | null` (`{ mode: "duration"; remainingSeconds }` or `{ mode: "tracks"; remainingTracks }`).
 
 ## 3. Gotchas & Subtle Contracts
 

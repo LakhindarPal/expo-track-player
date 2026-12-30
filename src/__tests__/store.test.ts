@@ -17,7 +17,7 @@ describe("TrackPlayerStore Unit & Stress Tests", () => {
     expect(store.getPlaybackSpeedSnapshot()).toBe(1.0);
     expect(store.getShuffleModeSnapshot()).toBe(false);
     expect(store.getRepeatModeSnapshot()).toBe(RepeatMode.None);
-    expect(store.getSleepTimerEndSnapshot()).toBeNull();
+    expect(store.getSleepTimerSnapshot()).toBeNull();
   });
 
   test("subscriber receives notifications on state updates", () => {
@@ -110,8 +110,25 @@ describe("TrackPlayerStore Unit & Stress Tests", () => {
     store.updateNowPlaying(3.5);
     expect(store.getNowPlayingSnapshot()).toBe(-1);
 
-    store.updateSleepTimer(-10);
-    expect(store.getSleepTimerEndSnapshot()).toBeNull();
+    store.updateSleepTimer({ mode: "duration", endTimestamp: -10 });
+    expect(store.getSleepTimerSnapshot()).toBeNull();
+    store.updateSleepTimer({ mode: "tracks", remainingTracks: 0 });
+    expect(store.getSleepTimerSnapshot()).toBeNull();
+    store.updateSleepTimer({ mode: "tracks", remainingTracks: 2.9 });
+    expect(store.getSleepTimerSnapshot()).toEqual({ mode: "tracks", remainingTracks: 2 });
+
+    // Deduplicates equal values
+    const listener = jest.fn();
+    const unsub = store.subscribe(listener);
+    store.updateSleepTimer({ mode: "tracks", remainingTracks: 2 });
+    expect(listener).not.toHaveBeenCalled();
+    store.updateSleepTimer({ mode: "duration", endTimestamp: 5000 });
+    store.updateSleepTimer({ mode: "duration", endTimestamp: 5000 });
+    expect(listener).toHaveBeenCalledTimes(1);
+    store.updateSleepTimer(null);
+    store.updateSleepTimer(null);
+    expect(listener).toHaveBeenCalledTimes(2);
+    unsub();
 
     store.updateQueue(null as unknown as Track[]);
     expect(store.getQueueSnapshot()).toEqual([]);

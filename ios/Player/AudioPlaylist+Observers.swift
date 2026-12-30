@@ -154,7 +154,7 @@ extension AudioPlaylist: AVPlayerItemMetadataOutputPushDelegate {
     timeObserverToken = player.addPeriodicTimeObserver(forInterval: interval, queue: .main) { [weak self] _ in
       guard let self, self.isPlaying else { return }
       self.emitProgress()
-      if self.queueManager.loopMode == .autoplay {
+      if self.queueManager.loopMode == .autoplay && !self.sleepTimerManager.shouldPauseAtEnd {
         self.autoplayManager.onProgress(currentTime: self.currentTime, duration: self.duration, isPlaying: true, player: self.player)
       }
     }
@@ -239,6 +239,13 @@ extension AudioPlaylist: AVPlayerItemMetadataOutputPushDelegate {
   }
 
   private func handleItemDidPlayToEnd() {
+    let hasNextOrRepeat =
+      queueManager.loopMode == .track ||
+      (queueManager.loopMode == .autoplay && (autoplayManager.state == .preloading || autoplayManager.state == .staged)) ||
+      queueManager.getNextQueueIndex() != nil
+    if sleepTimerManager.onTrackCompleted(hasNextOrRepeat: hasNextOrRepeat) {
+      return
+    }
     if queueManager.loopMode == .track {
       let gen = itemGeneration
       player.seek(to: .zero, toleranceBefore: .zero, toleranceAfter: .zero) { [weak self] _ in

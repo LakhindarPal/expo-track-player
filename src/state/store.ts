@@ -1,4 +1,5 @@
 import type { AudioMetadata, Track } from "../types";
+import type { InternalSleepTimerState } from "../types/events";
 
 import { PlaybackState, RepeatMode } from "../types";
 
@@ -14,7 +15,7 @@ interface State {
   playbackSpeed: number;
   shuffleMode: boolean;
   repeatMode: RepeatMode;
-  sleepTimerEnd: number | null;
+  sleepTimer: InternalSleepTimerState | null;
   autoplayTrack: Track | null;
 }
 
@@ -30,7 +31,7 @@ const createDefaultState = (): State => ({
   playbackSpeed: 1.0,
   shuffleMode: false,
   repeatMode: RepeatMode.None,
-  sleepTimerEnd: null,
+  sleepTimer: null,
   autoplayTrack: null,
 });
 
@@ -166,10 +167,42 @@ class TrackPlayerStore {
     this.update("repeatMode", mode);
   }
 
-  updateSleepTimer(endTime: number | null) {
-    const validEndTime =
-      typeof endTime === "number" && Number.isFinite(endTime) && endTime > 0 ? endTime : null;
-    this.update("sleepTimerEnd", validEndTime);
+  updateSleepTimer(timer: InternalSleepTimerState | null) {
+    let next: InternalSleepTimerState | null = null;
+    if (timer && typeof timer === "object") {
+      if (
+        timer.mode === "duration" &&
+        typeof timer.endTimestamp === "number" &&
+        Number.isFinite(timer.endTimestamp) &&
+        timer.endTimestamp > 0
+      ) {
+        next = { mode: "duration", endTimestamp: timer.endTimestamp };
+      } else if (
+        timer.mode === "tracks" &&
+        typeof timer.remainingTracks === "number" &&
+        Number.isFinite(timer.remainingTracks) &&
+        Math.floor(timer.remainingTracks) >= 1
+      ) {
+        next = { mode: "tracks", remainingTracks: Math.floor(timer.remainingTracks) };
+      }
+    }
+
+    const current = this.state.sleepTimer;
+    if (current === null && next === null) {
+      return;
+    }
+    if (
+      current &&
+      next &&
+      current.mode === next.mode &&
+      (current.mode === "duration"
+        ? next.mode === "duration" && current.endTimestamp === next.endTimestamp
+        : next.mode === "tracks" && current.remainingTracks === next.remainingTracks)
+    ) {
+      return;
+    }
+    this.state.sleepTimer = next;
+    this.notify();
   }
 
   updateAutoplayTrack(track: Track | null) {
@@ -187,7 +220,7 @@ class TrackPlayerStore {
   getPlaybackSpeedSnapshot = () => this.state.playbackSpeed;
   getShuffleModeSnapshot = () => this.state.shuffleMode;
   getRepeatModeSnapshot = () => this.state.repeatMode;
-  getSleepTimerEndSnapshot = () => this.state.sleepTimerEnd;
+  getSleepTimerSnapshot = () => this.state.sleepTimer;
   getAutoplayTrackSnapshot = () => this.state.autoplayTrack;
 }
 

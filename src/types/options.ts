@@ -220,6 +220,16 @@ export interface RemoteBackwardEvent {
   interval: number;
 }
 
+export type SleepTimerInput = { duration: number } | { afterTracks: number };
+
+export type SleepTimerState =
+  | { mode: "duration"; remainingSeconds: number }
+  | { mode: "tracks"; remainingTracks: number };
+
+export interface SleepTimerTriggeredEvent {
+  mode: "duration" | "tracks";
+}
+
 export type TrackSourceRequestedReason = "missing" | "expired" | "error";
 
 export type TrackSourcePatch = Partial<Pick<Track, "uri" | "headers" | "mimeType" | "expiresAt">>;

@@ -34,7 +34,18 @@ class AudioPlaylist: NSObject, LockScreenPlayable {
   var observedItemId: ObjectIdentifier?
   weak var observedMetadataItem: AVPlayerItem?
   var currentMetadataOutput: AVPlayerItemMetadataOutput?
-  private var sleepTimer: Timer?
+
+  lazy var sleepTimerManager = SleepTimerManager(
+    onPause: { [weak self] in self?.pause() },
+    onPauseAtEndChanged: { [weak self] _ in self?.syncActionAtItemEnd() },
+    onStateChanged: { [weak self] timer in
+      let payload: [String: Any] = ["timer": timer ?? NSNull()]
+      self?.emitEvent("sleepTimerChanged", payload)
+    },
+    onTriggered: { [weak self] mode in
+      self?.emitEvent("sleepTimerComplete", ["mode": mode])
+    }
+  )
 
   lazy var autoplayManager = AutoplayManager(
     emitEvent: { [weak self] event, payload in self?.emitEvent(event, payload) },
@@ -296,7 +307,7 @@ class AudioPlaylist: NSObject, LockScreenPlayable {
     let previous = queueManager.loopMode
     queueManager.loopMode = mode
     if mode != .autoplay { autoplayManager.cancel(player: player) }
-    player.actionAtItemEnd = (mode == .track) ? .pause : .advance
+    syncActionAtItemEnd()
     emitEvent("repeatModeChanged", ["repeatMode": mode.rawValue])
     if mode == .autoplay && previous != .autoplay {
       evaluateAutoplay()
@@ -400,6 +411,7 @@ class AudioPlaylist: NSObject, LockScreenPlayable {
     autoplayManager.bumpQueueVersion()
     playerItemsByIndex.removeAll()
     if queueManager.isEmpty {
+      clearSleepTimer()
       player.removeAllItems()
       emitQueueChanged(reason: reason)
       emitPlaybackState("idle")
@@ -451,6 +463,7 @@ class AudioPlaylist: NSObject, LockScreenPlayable {
       emitTrackChanged(idx, reason: "skipped-to")
       evaluateAutoplay()
     } else {
+      clearSleepTimer()
       player.removeAllItems()
       emitQueueChanged(reason: "clear")
       emitPlaybackState("idle")
@@ -489,21 +502,21 @@ class AudioPlaylist: NSObject, LockScreenPlayable {
   }
 
   func setSleepTimer(_ durationSeconds: Double) {
-    clearSleepTimer()
-    guard durationSeconds > 0 else { return }
-    let timer = Timer(timeInterval: durationSeconds, repeats: false) { [weak self] _ in
-      guard let self else { return }
-      self.sleepTimer = nil
-      self.pause()
-      self.emitEvent("sleepTimerComplete", [:])
-    }
-    sleepTimer = timer
-    RunLoop.main.add(timer, forMode: .common)
+    sleepTimerManager.startDuration(durationSeconds)
+  }
+
+  func setSleepTimerTracks(_ count: Int) {
+    sleepTimerManager.startTracks(count)
   }
 
   func clearSleepTimer() {
-    sleepTimer?.invalidate()
-    sleepTimer = nil
+    sleepTimerManager.clear()
+  }
+
+  func syncActionAtItemEnd() {
+    player.actionAtItemEnd = (queueManager.loopMode == .track || sleepTimerManager.shouldPauseAtEnd)
+      ? .pause
+      : .advance
   }
 
   func setActiveForLockScreen(_ active: Bool, metadata: Metadata?, options: RemoteControlConfig?) {

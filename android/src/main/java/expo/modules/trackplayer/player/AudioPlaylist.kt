@@ -17,6 +17,7 @@ import androidx.media3.session.MediaSession
 import expo.modules.kotlin.AppContext
 import expo.modules.trackplayer.managers.AutoplayManager
 import expo.modules.trackplayer.managers.IcyMetadataManager
+import expo.modules.trackplayer.managers.SleepTimerManager
 import expo.modules.trackplayer.managers.TrackSourceManager
 import expo.modules.trackplayer.models.AudioSource
 import expo.modules.trackplayer.models.LoopMode
@@ -100,7 +101,13 @@ class AudioPlaylist(
     private var pendingAutoplayTransitionIndex = C.INDEX_UNSET
 
     private val mainHandler = Handler(Looper.getMainLooper())
-    private var sleepTimerRunnable: Runnable? = null
+    private val sleepTimerManager: SleepTimerManager =
+        SleepTimerManager(
+            onPause = { player.pause() },
+            onPauseAtEndChanged = { shouldPause -> player.pauseAtEndOfMediaItems = shouldPause },
+            onStateChanged = { timer -> emitEvent("sleepTimerChanged", mapOf("timer" to timer)) },
+            onTriggered = { mode -> emitEvent("sleepTimerComplete", mapOf("mode" to mode)) },
+        )
 
     override var isActiveForLockScreen = false
     override var metadata: Metadata? = null
@@ -125,7 +132,7 @@ class AudioPlaylist(
             updateIntervalMs = updateInterval.toLong(),
             emitEvent = emitEvent,
             onProgressTick = { posMs, durMs, isPlaying ->
-                if (currentLoopMode == LoopMode.AUTOPLAY) {
+                if (currentLoopMode == LoopMode.AUTOPLAY && !sleepTimerManager.shouldPauseAtEnd) {
                     autoplayManager.onProgress(posMs, durMs, isPlaying, player)
                 }
             },
@@ -150,6 +157,9 @@ class AudioPlaylist(
                 )
             },
             isSourceRequestPending = { trackSourceManager.pending != null },
+            onPlayWhenReadyEndOfMediaItem = {
+                sleepTimerManager.onTrackCompleted(hasNextOrRepeat = true)
+            },
             onPlayerErrorIntercept = { error, code, message ->
                 val idx = currentTrackIndex
                 if (trackSourceManager.pending?.index == idx) {
@@ -370,7 +380,9 @@ class AudioPlaylist(
     }
 
     fun previous() {
-        autoplayManager.cancel(player)
+        if (player.currentPosition <= player.maxSeekToPreviousPosition) {
+            autoplayManager.cancel(player)
+        }
         mutationContext = PlayerMutation.PREVIOUS
         player.seekToPreviousMediaItem()
     }
@@ -549,6 +561,7 @@ class AudioPlaylist(
 
     private fun syncActiveTrackAfterMutation(reason: String, forceEmit: Boolean = false) {
         if (logicalSources.isEmpty()) {
+            sleepTimerManager.clear()
             reporter.clearErrorState()
             player.stop()
             resetActiveTrack()
@@ -653,6 +666,7 @@ class AudioPlaylist(
                 player.prepare()
                 evaluateAutoplay()
             } else {
+                clearSleepTimer()
                 player.playWhenReady = false
                 resetActiveTrack()
                 emitQueueChanged("clear", currentIndexOverride = -1)
@@ -690,20 +704,15 @@ class AudioPlaylist(
         trackSourceManager.resolve(requestId, patch)
 
     fun setSleepTimer(durationSeconds: Double) {
-        clearSleepTimer()
-        if (durationSeconds <= 0.0) return
-        val runnable = Runnable {
-            sleepTimerRunnable = null
-            player.pause()
-            emitEvent("sleepTimerComplete", null)
-        }
-        sleepTimerRunnable = runnable
-        mainHandler.postDelayed(runnable, (durationSeconds * 1000.0).toLong())
+        sleepTimerManager.startDuration(durationSeconds)
+    }
+
+    fun setSleepTimerTracks(count: Int) {
+        sleepTimerManager.startTracks(count)
     }
 
     fun clearSleepTimer() {
-        sleepTimerRunnable?.let(mainHandler::removeCallbacks)
-        sleepTimerRunnable = null
+        sleepTimerManager.clear()
     }
 
     override fun assignBasicMediaSession() {
@@ -728,6 +737,13 @@ class AudioPlaylist(
     private fun handleMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
         if (suppressTrackTransition) {
             return
+        }
+        if (
+            logicalSources.isNotEmpty() &&
+                (reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO ||
+                    reason == Player.MEDIA_ITEM_TRANSITION_REASON_REPEAT)
+        ) {
+            sleepTimerManager.onTrackCompleted(hasNextOrRepeat = true)
         }
         val newPlayerIndex = player.currentMediaItemIndex
         if (
@@ -789,6 +805,14 @@ class AudioPlaylist(
 
     private fun handlePlaybackEnded() {
         if (!playbackSessionActive || suppressPlaybackEnded || logicalSources.isEmpty()) return
+        val hasAutoplayFallback =
+            currentLoopMode == LoopMode.AUTOPLAY &&
+                (autoplayManager.state == AutoplayManager.State.PRELOADING ||
+                    autoplayManager.state == AutoplayManager.State.STAGED)
+        if (sleepTimerManager.onTrackCompleted(hasNextOrRepeat = hasAutoplayFallback)) {
+            playbackSessionActive = false
+            return
+        }
         if (currentLoopMode == LoopMode.AUTOPLAY && autoplayManager.onQueueEndedFallback(player))
             return
         playbackSessionActive = false

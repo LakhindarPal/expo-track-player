@@ -27,6 +27,7 @@ internal class PlayerEventReporter(
     private val onMetadata: (Media3Metadata) -> Unit,
     private val onShuffleChanged: (Boolean) -> Unit,
     private val isSourceRequestPending: () -> Boolean = { false },
+    private val onPlayWhenReadyEndOfMediaItem: (() -> Unit)? = null,
     private val onPlayerErrorIntercept:
         ((error: PlaybackException, code: String, message: String) -> Boolean)? =
         null,
@@ -82,6 +83,15 @@ internal class PlayerEventReporter(
                     onPlaybackEnded()
                 }
                 sendPlaybackStateUpdate()
+            }
+
+            override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
+                if (
+                    !playWhenReady &&
+                        reason == Player.PLAY_WHEN_READY_CHANGE_REASON_END_OF_MEDIA_ITEM
+                ) {
+                    onPlayWhenReadyEndOfMediaItem?.invoke()
+                }
             }
 
             override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {

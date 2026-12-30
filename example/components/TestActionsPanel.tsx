@@ -1,10 +1,10 @@
 import { Button, Collapsible, Column, Row, Spacer, Text } from "@expo/ui";
-import { PlaybackSnapshot, Track, TrackPlayer } from "expo-track-player";
+import { PlaybackSnapshot, SleepTimerState, Track, TrackPlayer } from "expo-track-player";
 import { useState } from "react";
 
 interface TestActionsPanelProps {
   queueLength: number;
-  sleepTimer: number;
+  sleepTimer: SleepTimerState | null;
   remoteTracks: Track[];
   onLog: (msg: string) => void;
 }
@@ -236,17 +236,21 @@ export function TestActionsPanel({
               <Button
                 variant="outlined"
                 onPress={() => {
-                  if (sleepTimer > 0) {
+                  if (sleepTimer) {
                     TrackPlayer.clearSleepTimer();
                     onLog("Sleep timer cleared");
                   } else {
-                    TrackPlayer.setSleepTimer(10);
+                    TrackPlayer.setSleepTimer({ duration: 10 });
                     onLog("Sleep timer set to 10s");
                   }
                 }}
               >
                 <Text textStyle={{ fontSize: 11 }}>
-                  {sleepTimer > 0 ? `Cancel (${Math.ceil(sleepTimer)}s)` : "Sleep 10s"}
+                  {sleepTimer
+                    ? sleepTimer.mode === "duration"
+                      ? `Cancel (${sleepTimer.remainingSeconds}s)`
+                      : `Cancel (${sleepTimer.remainingTracks} trk)`
+                    : "Sleep 10s"}
                 </Text>
               </Button>
               <Spacer />

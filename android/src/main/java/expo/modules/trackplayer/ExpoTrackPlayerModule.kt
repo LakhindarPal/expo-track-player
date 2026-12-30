@@ -59,6 +59,7 @@ class ExpoTrackPlayerModule : Module() {
             "trackChanged",
             "metadataChanged",
             "icyMetadataReceived",
+            "sleepTimerChanged",
             "sleepTimerComplete",
             "autoplayTrackRequested",
             "autoplayTrackChanged",
@@ -273,6 +274,10 @@ class ExpoTrackPlayerModule : Module() {
 
         Function("setSleepTimer") { duration: Double ->
             runOnMain { singletonPlaylist?.setSleepTimer(duration) }
+        }
+
+        Function("setSleepTimerTracks") { count: Int ->
+            runOnMain { singletonPlaylist?.setSleepTimerTracks(count) }
         }
 
         Function("clearSleepTimer") {

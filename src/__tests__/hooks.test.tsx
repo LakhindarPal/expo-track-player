@@ -163,35 +163,47 @@ describe("React Hooks Unit Tests (RNTL v14)", () => {
     expect(repeat.current).toBe(RepeatMode.Autoplay);
   });
 
-  test("useSleepTimer returns -1 when inactive and stops interval cleanly", async () => {
+  test("useSleepTimer returns null when inactive, ticks duration with Math.ceil, and holds tracks without interval", async () => {
     const { result } = await renderHook(() => useSleepTimer());
-    expect(result.current).toBe(-1);
+    expect(result.current).toBeNull();
 
-    const futureTime = Date.now() + 60000;
     await act(async () => {
-      store.updateSleepTimer(futureTime);
+      store.updateSleepTimer({ mode: "tracks", remainingTracks: 3 });
     });
-    expect(result.current).toBeGreaterThan(0);
+    expect(result.current).toEqual({ mode: "tracks", remainingTracks: 3 });
+
+    await act(async () => {
+      store.updateSleepTimer({ mode: "duration", endTimestamp: Date.now() + 60000 });
+    });
+    expect(result.current?.mode).toBe("duration");
+    if (result.current?.mode === "duration") {
+      expect(result.current.remainingSeconds).toBeGreaterThan(0);
+    }
 
     await act(async () => {
       store.updateSleepTimer(null);
     });
-    expect(result.current).toBe(-1);
+    expect(result.current).toBeNull();
   });
 
-  test("useSleepTimer ticks countdown on interval and clears on unmount", async () => {
+  test("useSleepTimer ticks duration countdown on interval and clears on unmount", async () => {
     jest.useFakeTimers();
     const base = Date.now();
     jest.setSystemTime(base);
-    store.updateSleepTimer(base + 5000);
+    store.updateSleepTimer({ mode: "duration", endTimestamp: base + 4200 });
 
     const { result, unmount } = await renderHook(() => useSleepTimer());
-    expect(result.current).toBe(5);
+    expect(result.current).toEqual({ mode: "duration", remainingSeconds: 5 });
 
     await act(async () => {
       jest.advanceTimersByTime(2000);
     });
-    expect(result.current).toBe(3);
+    expect(result.current).toEqual({ mode: "duration", remainingSeconds: 3 });
+
+    await act(async () => {
+      jest.advanceTimersByTime(10000);
+    });
+    expect(result.current).toEqual({ mode: "duration", remainingSeconds: 0 });
 
     await unmount();
     jest.useRealTimers();

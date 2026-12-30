@@ -107,8 +107,8 @@ export default function App() {
           `Volume: ${Math.round(e.previousVolume * 100)}% -> ${Math.round(e.currentVolume * 100)}%`,
         ),
       ),
-      TrackPlayer.addEventListener(Event.SleepTimerTriggered, () =>
-        addLog("Sleep Timer triggered!"),
+      TrackPlayer.addEventListener(Event.SleepTimerTriggered, (e) =>
+        addLog(`Sleep Timer triggered (${e.mode})!`),
       ),
       TrackPlayer.addEventListener(Event.PlaybackEnded, (e) =>
         addLog(`Playback ended at index ${e.lastIndex}`),

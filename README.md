@@ -171,14 +171,14 @@ export function MiniPlayer() {
 
 ### Utilities
 
-| Method                       | Description                                                                |
-| ---------------------------- | -------------------------------------------------------------------------- |
-| `getSnapshot()`              | Returns a serializable `PlaybackSnapshot` (without ICY overlay).           |
-| `restoreSnapshot(snapshot?)` | Best-effort restores a full or partial `PlaybackSnapshot` (always paused). |
-| `updateMetadata(metadata)`   | Updates lock screen and notification metadata.                             |
-| `setBrowseTree(tree)`        | Sets the Android Auto / CarPlay media browse tree.                         |
-| `setSleepTimer(seconds)`     | Starts a sleep timer that pauses playback on expiry.                       |
-| `clearSleepTimer()`          | Cancels the active sleep timer.                                            |
+| Method                       | Description                                                                        |
+| ---------------------------- | ---------------------------------------------------------------------------------- |
+| `getSnapshot()`              | Returns a serializable `PlaybackSnapshot` (without ICY overlay).                   |
+| `restoreSnapshot(snapshot?)` | Best-effort restores a full or partial `PlaybackSnapshot` (always paused).         |
+| `updateMetadata(metadata)`   | Updates lock screen and notification metadata.                                     |
+| `setBrowseTree(tree)`        | Sets the Android Auto / CarPlay media browse tree.                                 |
+| `setSleepTimer(target)`      | Starts a duration (`{ duration }`) or track-count (`{ afterTracks }`) sleep timer. |
+| `clearSleepTimer()`          | Cancels the active sleep timer.                                                    |
 
 ## Events
 
@@ -206,7 +206,7 @@ subscription.remove();
 | `IcyMetadataReceived`    | Emitted when ICY stream timed metadata is received from a stream.                                  | `IcyMetadataEvent`            |
 | `AutoplayTrackRequested` | Emitted on the last track in playback order when `RepeatMode.Autoplay` is active.                  | `AutoplayTrackRequestedEvent` |
 | `TrackSourceRequested`   | Emitted only when a track URI is missing, expiring, or fails with HTTP 401/403/410 (or Web error). | `TrackSourceRequestedEvent`   |
-| `SleepTimerTriggered`    | Emitted after the sleep timer pauses playback.                                                     | `void`                        |
+| `SleepTimerTriggered`    | Emitted after the sleep timer pauses playback.                                                     | `SleepTimerTriggeredEvent`    |
 | `RemotePlay`             | Emitted when playback is started from a native media controller.                                   | `void`                        |
 | `RemotePause`            | Emitted when playback is paused from a native media controller.                                    | `void`                        |
 | `RemoteNext`             | Emitted when the next-track command is received from a native media controller.                    | `void`                        |
@@ -268,7 +268,7 @@ const sub = TrackPlayer.addEventListener(Event.TrackSourceRequested, async (even
 | `usePlaybackSpeed()` | Returns the current playback speed.                              | `number`                           |
 | `useShuffleMode()`   | Returns whether shuffle mode is enabled.                         | `boolean`                          |
 | `useRepeatMode()`    | Returns the current repeat mode.                                 | `RepeatMode`                       |
-| `useSleepTimer()`    | Returns the sleep timer remaining time, or `-1` if inactive.     | `number`                           |
+| `useSleepTimer()`    | Returns the active sleep timer state, or `null` if inactive.     | `SleepTimerState \| null`          |
 | `useAutoplayTrack()` | Returns the preloaded next autoplay track, or `null` if none.    | `Track \| null`                    |
 
 ## Components
@@ -605,6 +605,16 @@ interface RemoteForwardEvent {
 
 interface RemoteBackwardEvent {
   interval: number;
+}
+
+type SleepTimerInput = { duration: number } | { afterTracks: number };
+
+type SleepTimerState =
+  | { mode: "duration"; remainingSeconds: number }
+  | { mode: "tracks"; remainingTracks: number };
+
+interface SleepTimerTriggeredEvent {
+  mode: "duration" | "tracks";
 }
 ```
 

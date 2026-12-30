@@ -68,8 +68,8 @@ All queue methods below that accept `Track` / `Track[]` automatically resolve lo
 | `restoreSnapshot`  | `(snapshot?: Partial<PlaybackSnapshot> \| null) => void`                                              | Best-effort restores a full or partial `PlaybackSnapshot` (always paused, safe against broken entries; skips unknown `version !== 1`). On Web, `currentTime` seeking right after setting a brand-new URL may be ignored until `loadedmetadata`. |
 | `updateMetadata`   | `(metadata: AudioMetadata) => void`                                                                   | Updates lock screen and notification metadata. Resolves local `require(...)` numbers for `artwork`.                                                                                                                                             |
 | `setBrowseTree`    | `(tree: BrowseNode[]) => void`                                                                        | Sets the Android Auto / CarPlay media browse tree. Recursively resolves local `require(...)` numbers for `artwork` and nested `track` items.                                                                                                    |
-| `setSleepTimer`    | `(durationSeconds: number) => void`                                                                   | Starts a sleep timer that pauses playback on expiry. Calls `clearSleepTimer()` if `durationSeconds <= 0` or non-finite.                                                                                                                         |
-| `clearSleepTimer`  | `() => void`                                                                                          | Cancels the active sleep timer.                                                                                                                                                                                                                 |
+| `setSleepTimer`    | `(target: SleepTimerInput) => void`                                                                   | Starts a `{ duration }` (seconds, wall-clock) or `{ afterTracks }` (floored integer) sleep timer, atomically replacing any active timer. Calls `clearSleepTimer()` if invalid, empty, or both fields are set.                                   |
+| `clearSleepTimer`  | `() => void`                                                                                          | Cancels the active sleep timer (either mode) without emitting `SleepTimerTriggered`.                                                                                                                                                            |
 | `addEventListener` | `<E extends Event>(event: E, listener: (data: EventPayloadMap[E]) => void) => { remove: () => void }` | Subscribes to a public event. Listener exceptions are caught and logged without breaking other subscribers.                                                                                                                                     |
 
 > Note: `_resetSetupStateForTesting()` exists on `TrackPlayer` for unit tests only; do not call it in app code.
@@ -123,7 +123,7 @@ export type Event = (typeof Event)[keyof typeof Event];
 | `IcyMetadataReceived`    | `IcyMetadataEvent`            | When ICY timed metadata is received from a live stream.                                                                                                                                                                                                                  |
 | `AutoplayTrackRequested` | `AutoplayTrackRequestedEvent` | On entering the last track in playback order while `RepeatMode.Autoplay` is active.                                                                                                                                                                                      |
 | `TrackSourceRequested`   | `TrackSourceRequestedEvent`   | Listener-gated; fires only when `track.uri` is blank (`"missing"`), `Date.now() >= expiresAt - 10_000` (`"expired"`), or on HTTP `401`/`403`/`410` (Android/iOS) / `MEDIA_ERR_NETWORK` or `MEDIA_ERR_SRC_NOT_SUPPORTED` (Web) (`"error"`, max 1 retry per load attempt). |
-| `SleepTimerTriggered`    | `void`                        | After the sleep timer pauses playback.                                                                                                                                                                                                                                   |
+| `SleepTimerTriggered`    | `SleepTimerTriggeredEvent`    | After the sleep timer pauses playback (`{ mode: "duration" \| "tracks" }`).                                                                                                                                                                                              |
 | `RemotePlay`             | `void`                        | Play requested from a native media controller.                                                                                                                                                                                                                           |
 | `RemotePause`            | `void`                        | Pause requested from a native media controller.                                                                                                                                                                                                                          |
 | `RemoteNext`             | `void`                        | Next-track command from a native media controller.                                                                                                                                                                                                                       |
@@ -240,26 +240,36 @@ interface RemoteForwardEvent {
 interface RemoteBackwardEvent {
   interval: number;
 }
+
+type SleepTimerInput = { duration: number } | { afterTracks: number };
+
+type SleepTimerState =
+  | { mode: "duration"; remainingSeconds: number }
+  | { mode: "tracks"; remainingTracks: number };
+
+interface SleepTimerTriggeredEvent {
+  mode: "duration" | "tracks";
+}
 ```
 
 ## React Hooks
 
 All hooks are backed by `useSyncExternalStore` and return primitive values or memoized/snapshot objects directly (no wrapper objects like `{ state }`).
 
-| Hook                 | Return Type                                     | Description                                                                                          |
-| -------------------- | ----------------------------------------------- | ---------------------------------------------------------------------------------------------------- |
-| `usePlaybackState()` | `PlaybackState`                                 | Current playback state.                                                                              |
-| `useIsPlaying()`     | `boolean`                                       | Whether audio output is currently active.                                                            |
-| `useProgress()`      | `Progress` (`{ position, buffered, duration }`) | Current playback progress and buffering info.                                                        |
-| `useNowPlaying()`    | `NowPlaying` (`{ index, track }`)               | Currently active track and its canonical queue index (`{ index: -1, track: null }` when empty/idle). |
-| `useActualQueue()`   | `Track[]`                                       | Logical queue in canonical insertion order.                                                          |
-| `usePlaybackOrder()` | `number[]`                                      | Playback order (array of canonical indices) used for navigation.                                     |
-| `useVolume()`        | `number`                                        | Current playback volume (`0.0` – `1.0`).                                                             |
-| `usePlaybackSpeed()` | `number`                                        | Current playback speed (`0.1` – `2.0`).                                                              |
-| `useShuffleMode()`   | `boolean`                                       | Whether shuffle mode is enabled.                                                                     |
-| `useRepeatMode()`    | `RepeatMode`                                    | Current repeat mode.                                                                                 |
-| `useSleepTimer()`    | `number`                                        | Remaining sleep timer time in seconds (updates every 1s), or `-1` if inactive.                       |
-| `useAutoplayTrack()` | `Track \| null`                                 | Currently preloaded (not-yet-promoted) `RepeatMode.Autoplay` track, or `null` when absent/cleared.   |
+| Hook                 | Return Type                                     | Description                                                                                                                                        |
+| -------------------- | ----------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `usePlaybackState()` | `PlaybackState`                                 | Current playback state.                                                                                                                            |
+| `useIsPlaying()`     | `boolean`                                       | Whether audio output is currently active.                                                                                                          |
+| `useProgress()`      | `Progress` (`{ position, buffered, duration }`) | Current playback progress and buffering info.                                                                                                      |
+| `useNowPlaying()`    | `NowPlaying` (`{ index, track }`)               | Currently active track and its canonical queue index (`{ index: -1, track: null }` when empty/idle).                                               |
+| `useActualQueue()`   | `Track[]`                                       | Logical queue in canonical insertion order.                                                                                                        |
+| `usePlaybackOrder()` | `number[]`                                      | Playback order (array of canonical indices) used for navigation.                                                                                   |
+| `useVolume()`        | `number`                                        | Current playback volume (`0.0` – `1.0`).                                                                                                           |
+| `usePlaybackSpeed()` | `number`                                        | Current playback speed (`0.1` – `2.0`).                                                                                                            |
+| `useShuffleMode()`   | `boolean`                                       | Whether shuffle mode is enabled.                                                                                                                   |
+| `useRepeatMode()`    | `RepeatMode`                                    | Current repeat mode.                                                                                                                               |
+| `useSleepTimer()`    | `SleepTimerState \| null`                       | Active sleep timer (`{ mode: "duration"; remainingSeconds }` ticking every 1s, or `{ mode: "tracks"; remainingTracks }`), or `null` when inactive. |
+| `useAutoplayTrack()` | `Track \| null`                                 | Currently preloaded (not-yet-promoted) `RepeatMode.Autoplay` track, or `null` when absent/cleared.                                                 |
 
 ## Components
 

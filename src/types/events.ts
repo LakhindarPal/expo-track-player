@@ -63,6 +63,7 @@ export const INTERNAL_VOLUME_CHANGED = "volumeChanged";
 export const INTERNAL_PLAYBACK_SPEED_CHANGED = "playbackSpeedChanged";
 export const INTERNAL_METADATA_CHANGED = "metadataChanged";
 export const INTERNAL_SLEEP_TIMER_COMPLETE = "sleepTimerComplete";
+export const INTERNAL_SLEEP_TIMER_CHANGED = "sleepTimerChanged";
 export const INTERNAL_ICY_METADATA_RECEIVED = "icyMetadataReceived";
 export const INTERNAL_AUTOPLAY_TRACK_REQUESTED = "autoplayTrackRequested";
 export const INTERNAL_AUTOPLAY_TRACK_CHANGED = "autoplayTrackChanged";
@@ -141,6 +142,18 @@ export interface InternalAutoplayTrackChangedEvent {
   track: Track | null;
 }
 
+export type InternalSleepTimerState =
+  | { mode: "duration"; endTimestamp: number }
+  | { mode: "tracks"; remainingTracks: number };
+
+export interface InternalSleepTimerChangedEvent {
+  timer: InternalSleepTimerState | null;
+}
+
+export interface InternalSleepTimerCompleteEvent {
+  mode: "duration" | "tracks";
+}
+
 export interface InternalTrackSourceRequestedEvent {
   requestId: string;
   index: number;
@@ -187,6 +200,7 @@ export interface NativeAudioModule extends NativeModule<
   setBrowseTree(tree: BrowseNode[]): void;
 
   setSleepTimer(durationSeconds: number): void;
+  setSleepTimerTracks(count: number): void;
   clearSleepTimer(): void;
 
   /**

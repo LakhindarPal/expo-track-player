@@ -49,6 +49,7 @@ jest.mock("../ExpoTrackPlayerModule", () => ({
   clearQueue: jest.fn(),
   updateMetadata: jest.fn(),
   setSleepTimer: jest.fn(),
+  setSleepTimerTracks: jest.fn(),
   clearSleepTimer: jest.fn(),
   setBrowseTree: jest.fn(),
   setAutoplayTrack: jest.fn(),
@@ -306,11 +307,24 @@ describe("TrackPlayer API Detailed Methods & Edge Cases Unit Tests", () => {
     TrackPlayer.setBrowseTree(browseTree);
     expect(ExpoTrackPlayerModule.setBrowseTree).toHaveBeenCalledWith(browseTree);
 
-    TrackPlayer.setSleepTimer(60);
+    TrackPlayer.setSleepTimer({ duration: 60 });
     expect(ExpoTrackPlayerModule.setSleepTimer).toHaveBeenCalledWith(60);
+    expect(store.getSleepTimerSnapshot()?.mode).toBe("duration");
 
-    TrackPlayer.setSleepTimer(0);
-    expect(store.getSleepTimerEndSnapshot()).toBeNull();
+    TrackPlayer.setSleepTimer({ afterTracks: 2.7 });
+    expect(ExpoTrackPlayerModule.setSleepTimerTracks).toHaveBeenCalledWith(2);
+    expect(store.getSleepTimerSnapshot()).toEqual({ mode: "tracks", remainingTracks: 2 });
+
+    // Invalid / empty / both-provided inputs call clearSleepTimer()
+    (ExpoTrackPlayerModule.clearSleepTimer as jest.Mock).mockClear();
+    TrackPlayer.setSleepTimer({ duration: 0 });
+    expect(store.getSleepTimerSnapshot()).toBeNull();
+    TrackPlayer.setSleepTimer({ duration: Infinity });
+    TrackPlayer.setSleepTimer({ afterTracks: 0.5 });
+    TrackPlayer.setSleepTimer({ afterTracks: NaN });
+    TrackPlayer.setSleepTimer({} as never);
+    TrackPlayer.setSleepTimer({ duration: 10, afterTracks: 2 } as never);
+    expect(ExpoTrackPlayerModule.clearSleepTimer).toHaveBeenCalledTimes(6);
 
     TrackPlayer.clearSleepTimer();
     expect(ExpoTrackPlayerModule.clearSleepTimer).toHaveBeenCalled();
@@ -380,7 +394,7 @@ describe("TrackPlayer API Detailed Methods & Edge Cases Unit Tests", () => {
     TrackPlayer.setBrowseTree(null as never);
     TrackPlayer.setRemoteControls(null as never);
     TrackPlayer.updateMetadata(null as never);
-    TrackPlayer.setSleepTimer(NaN);
+    TrackPlayer.setSleepTimer(null as never);
 
     expect(consoleWarnSpy).toHaveBeenCalledWith(
       "[expo-track-player] Invalid index for skipTo:",

@@ -19,6 +19,7 @@ import {
   INTERNAL_REMOTE_STOP,
   INTERNAL_REPEAT_MODE_CHANGED,
   INTERNAL_SHUFFLE_MODE_CHANGED,
+  INTERNAL_SLEEP_TIMER_CHANGED,
   INTERNAL_SLEEP_TIMER_COMPLETE,
   INTERNAL_STATE_CHANGED,
   INTERNAL_TRACK_CHANGED,
@@ -1473,5 +1474,107 @@ describe("WebTrackPlayer & Web Helpers Comprehensive Tests", () => {
     expect(autoplayTracks[autoplayTracks.length - 1]?.id).toBe("r7");
     player.next();
     expect(autoplayTracks[autoplayTracks.length - 1]).toBeNull();
+  });
+
+  test("WebTrackPlayer sleep timer supports duration while paused and afterTracks across repeat modes", () => {
+    jest.useFakeTimers();
+    try {
+      installMockAudio();
+      const player = new WebTrackPlayer();
+      const activeAudio = () =>
+        MockAudio.instances.find((inst) => inst.listenerCount("ended") > 0) ??
+        MockAudio.instances[0];
+      const states: unknown[] = [];
+      const triggered: { mode: string }[] = [];
+      const transitions: { track: number; reason: string }[] = [];
+      let lastAutoplayReqId = "";
+
+      player.addListener(INTERNAL_SLEEP_TIMER_CHANGED, (evt) =>
+        states.push((evt as { timer: unknown }).timer),
+      );
+      player.addListener(INTERNAL_SLEEP_TIMER_COMPLETE, (evt) =>
+        triggered.push(evt as { mode: string }),
+      );
+      player.addListener(INTERNAL_TRACK_CHANGED, (evt) =>
+        transitions.push(evt as { track: number; reason: string }),
+      );
+      player.addListener(INTERNAL_AUTOPLAY_TRACK_REQUESTED, (evt) => {
+        lastAutoplayReqId = (evt as { requestId: string }).requestId;
+      });
+
+      player.setQueue([
+        { id: "t0", uri: "https://example.com/0.mp3" },
+        { id: "t1", uri: "https://example.com/1.mp3" },
+      ]);
+
+      // Duration timer keeps counting while paused and emits mode: "duration"
+      player.pause();
+      player.setSleepTimer(5);
+      jest.advanceTimersByTime(5_000);
+      expect(triggered).toEqual([{ mode: "duration" }]);
+      expect(states[states.length - 1]).toBeNull();
+
+      // afterTracks pauses BEFORE repeating in RepeatMode.Track
+      triggered.length = 0;
+      transitions.length = 0;
+      player.setRepeatMode(RepeatMode.Track);
+      player.setSleepTimerTracks(1);
+      activeAudio().dispatch("ended");
+      expect(triggered).toEqual([{ mode: "tracks" }]);
+      expect(transitions).toEqual([]);
+      expect(states[states.length - 1]).toBeNull();
+
+      // afterTracks pauses BEFORE wrapping in RepeatMode.Queue; manual skip/next/prev do NOT decrement
+      triggered.length = 0;
+      transitions.length = 0;
+      player.setRepeatMode(RepeatMode.Queue);
+      player.setSleepTimerTracks(2);
+      player.next();
+      player.previous();
+      player.skipTo(1);
+      expect(states[states.length - 1]).toEqual({ mode: "tracks", remainingTracks: 2 });
+      activeAudio().dispatch("ended"); // wraps 1 -> 0, remaining 1
+      expect(states[states.length - 1]).toEqual({ mode: "tracks", remainingTracks: 1 });
+      transitions.length = 0;
+      activeAudio().dispatch("ended"); // stops before 0 -> 1
+      expect(triggered).toEqual([{ mode: "tracks" }]);
+      expect(transitions).toEqual([]);
+
+      // afterTracks pauses BEFORE promoting autoplay
+      triggered.length = 0;
+      transitions.length = 0;
+      player.setRepeatMode(RepeatMode.Autoplay);
+      player.skipTo(1);
+      player.setAutoplayTrack(lastAutoplayReqId, {
+        id: "auto",
+        uri: "https://example.com/auto.mp3",
+      });
+      transitions.length = 0;
+      player.setSleepTimerTracks(1);
+      activeAudio().dispatch("ended");
+      expect(triggered).toEqual([{ mode: "tracks" }]);
+      expect(transitions).toEqual([]);
+
+      // Removing/replacing current track keeps timer armed; emptying queue clears silently
+      triggered.length = 0;
+      player.setRepeatMode(RepeatMode.None);
+      player.setSleepTimerTracks(2);
+      player.replaceTrack(1, { id: "t1-new", uri: "https://example.com/1-new.mp3" });
+      expect(states[states.length - 1]).toEqual({ mode: "tracks", remainingTracks: 2 });
+      player.removeTrack(1);
+      expect(states[states.length - 1]).toEqual({ mode: "tracks", remainingTracks: 2 });
+      player.removeTrack(0);
+      expect(states[states.length - 1]).toBeNull();
+      expect(triggered).toEqual([]);
+
+      // setQueue([]) also clears sleep timer silently
+      player.setQueue([{ id: "solo", uri: "https://example.com/solo.mp3" }]);
+      player.setSleepTimerTracks(1);
+      player.setQueue([]);
+      expect(states[states.length - 1]).toBeNull();
+      expect(triggered).toEqual([]);
+    } finally {
+      jest.useRealTimers();
+    }
   });
 });

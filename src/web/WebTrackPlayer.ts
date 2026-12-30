@@ -25,6 +25,7 @@ import {
   INTERNAL_QUEUE_CHANGED,
   INTERNAL_REPEAT_MODE_CHANGED,
   INTERNAL_SHUFFLE_MODE_CHANGED,
+  INTERNAL_SLEEP_TIMER_CHANGED,
   INTERNAL_SLEEP_TIMER_COMPLETE,
   INTERNAL_STATE_CHANGED,
   INTERNAL_TRACK_CHANGED,
@@ -36,6 +37,7 @@ import { AutoplayController } from "./AutoplayController";
 import { type EngineState, HtmlAudioEngine } from "./engines/HtmlAudioEngine";
 import { MediaSessionController } from "./MediaSessionController";
 import { QueueOrder } from "./QueueOrder";
+import { SleepTimerController } from "./SleepTimerController";
 import { TrackSourceController } from "./TrackSourceController";
 import { WebIcyMetadataExtractor } from "./utils/WebIcyMetadataExtractor";
 
@@ -46,6 +48,7 @@ export class WebTrackPlayer extends EventEmitter<Record<string, (...args: unknow
   private readonly engine: HtmlAudioEngine;
   private readonly mediaSession: MediaSessionController;
   private readonly icyExtractor: WebIcyMetadataExtractor;
+  private readonly sleepTimer: SleepTimerController;
 
   private volume = 1;
   private speed = 1;
@@ -55,7 +58,6 @@ export class WebTrackPlayer extends EventEmitter<Record<string, (...args: unknow
   private lastIsPlaying = false;
   private playWhenReady = false;
   private pendingAutoplayLoad = false;
-  private sleepTimerTimeout: ReturnType<typeof setTimeout> | null = null;
 
   constructor() {
     super();
@@ -162,6 +164,12 @@ export class WebTrackPlayer extends EventEmitter<Record<string, (...args: unknow
         this.mediaSession.updateMetadata({ ...current, ...updated });
         this.emit(INTERNAL_METADATA_CHANGED, { metadata: updated });
       }
+    });
+
+    this.sleepTimer = new SleepTimerController({
+      onPause: () => this.pause(),
+      onStateChanged: (timer) => this.emit(INTERNAL_SLEEP_TIMER_CHANGED, { timer }),
+      onTriggered: (mode) => this.emit(INTERNAL_SLEEP_TIMER_COMPLETE, { mode }),
     });
   }
 
@@ -369,6 +377,7 @@ export class WebTrackPlayer extends EventEmitter<Record<string, (...args: unknow
     }
     this.autoplay.cancel();
     if (this.queueOrder.tracks.length === 0) {
+      this.clearSleepTimer();
       this.resetToEmptyQueue();
       this.emitQueueChanged("remove");
       return;
@@ -397,6 +406,7 @@ export class WebTrackPlayer extends EventEmitter<Record<string, (...args: unknow
     const { replacedCurrent } = this.queueOrder.replaceTracks(fromIndex, toIndex, tracks);
     this.autoplay.cancel();
     if (this.queueOrder.tracks.length === 0) {
+      this.clearSleepTimer();
       this.resetToEmptyQueue();
       this.emitQueueChanged("replace");
       return;
@@ -480,6 +490,7 @@ export class WebTrackPlayer extends EventEmitter<Record<string, (...args: unknow
       this.preloadNextIfNeeded();
       this.evaluateAutoplay();
     } else {
+      this.clearSleepTimer();
       this.resetToEmptyQueue();
     }
   }
@@ -503,22 +514,15 @@ export class WebTrackPlayer extends EventEmitter<Record<string, (...args: unknow
   }
 
   setSleepTimer(durationSeconds: number): void {
-    this.clearSleepTimer();
-    if (durationSeconds <= 0) {
-      return;
-    }
-    this.sleepTimerTimeout = setTimeout(() => {
-      this.sleepTimerTimeout = null;
-      this.pause();
-      this.emit(INTERNAL_SLEEP_TIMER_COMPLETE, {});
-    }, durationSeconds * 1000);
+    this.sleepTimer.startDuration(durationSeconds);
+  }
+
+  setSleepTimerTracks(count: number): void {
+    this.sleepTimer.startTracks(count);
   }
 
   clearSleepTimer(): void {
-    if (this.sleepTimerTimeout) {
-      clearTimeout(this.sleepTimerTimeout);
-      this.sleepTimerTimeout = null;
-    }
+    this.sleepTimer.clear();
   }
 
   setBrowseTree(_tree: BrowseNode[]): void {
@@ -668,7 +672,19 @@ export class WebTrackPlayer extends EventEmitter<Record<string, (...args: unknow
   }
 
   private handleEnded(): void {
-    if (this.repeatMode === RepeatMode.Track && this.queueOrder.currentIndex >= 0) {
+    const canRepeatTrack =
+      this.repeatMode === RepeatMode.Track && this.queueOrder.currentIndex >= 0;
+    const canPromoteAutoplay =
+      this.repeatMode === RepeatMode.Autoplay &&
+      this.queueOrder.isLastInPlaybackOrder() &&
+      this.autoplay.state === "preloading";
+    const nextIdx = this.queueOrder.getNextIndex(this.repeatMode);
+    const hasNextOrRepeat = canRepeatTrack || canPromoteAutoplay || nextIdx !== null;
+
+    if (this.sleepTimer.onTrackCompleted(hasNextOrRepeat)) {
+      return;
+    }
+    if (canRepeatTrack) {
       this.skipTo(this.queueOrder.currentIndex, "repeated", true);
       return;
     }
@@ -679,7 +695,6 @@ export class WebTrackPlayer extends EventEmitter<Record<string, (...args: unknow
     ) {
       return;
     }
-    const nextIdx = this.queueOrder.getNextIndex(this.repeatMode);
     if (nextIdx !== null) {
       this.skipTo(nextIdx, "completed", true);
       return;

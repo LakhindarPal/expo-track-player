@@ -11,6 +11,8 @@ import type {
   InternalQueueChangeEvent,
   InternalRepeatModeChangeEvent,
   InternalShuffleModeChangeEvent,
+  InternalSleepTimerChangedEvent,
+  InternalSleepTimerCompleteEvent,
   InternalStateChangeEvent,
   InternalTrackChangeEvent,
   InternalTrackSourceRequestedEvent,
@@ -37,6 +39,8 @@ import type {
   SetQueueOptions,
   SetupOptions,
   ShuffleModeChangedEvent,
+  SleepTimerInput,
+  SleepTimerTriggeredEvent,
   Track,
   TrackChangedEvent,
   TrackChangedReason,
@@ -69,6 +73,7 @@ import {
   INTERNAL_REMOTE_STOP,
   INTERNAL_REPEAT_MODE_CHANGED,
   INTERNAL_SHUFFLE_MODE_CHANGED,
+  INTERNAL_SLEEP_TIMER_CHANGED,
   INTERNAL_SLEEP_TIMER_COMPLETE,
   INTERNAL_STATE_CHANGED,
   INTERNAL_TRACK_CHANGED,
@@ -97,7 +102,7 @@ export interface EventPayloadMap {
   [Event.PlaybackSpeedChanged]: PlaybackSpeedChangedEvent;
   [Event.VolumeChanged]: VolumeChangedEvent;
   [Event.IcyMetadataReceived]: IcyMetadataEvent;
-  [Event.SleepTimerTriggered]: void;
+  [Event.SleepTimerTriggered]: SleepTimerTriggeredEvent;
   [Event.AutoplayTrackRequested]: AutoplayTrackRequestedEvent;
   [Event.TrackSourceRequested]: TrackSourceRequestedEvent;
   [Event.RemotePlay]: void;
@@ -331,9 +336,14 @@ function registerInternalListeners(): EventSubscription {
       lastTrack: idx >= 0 ? (store.getQueueSnapshot()[idx] ?? null) : null,
     });
   });
-  on(INTERNAL_SLEEP_TIMER_COMPLETE, () => {
+  on(INTERNAL_SLEEP_TIMER_CHANGED, (raw) => {
+    const event = raw as InternalSleepTimerChangedEvent | undefined;
+    store.updateSleepTimer(event?.timer ?? null);
+  });
+  on(INTERNAL_SLEEP_TIMER_COMPLETE, (raw) => {
+    const event = raw as InternalSleepTimerCompleteEvent | undefined;
     store.updateSleepTimer(null);
-    emit(Event.SleepTimerTriggered, undefined);
+    emit(Event.SleepTimerTriggered, { mode: event?.mode ?? "duration" });
   });
   on(INTERNAL_AUTOPLAY_TRACK_CHANGED, (raw) => {
     const event = raw as InternalAutoplayTrackChangedEvent;
@@ -730,13 +740,49 @@ export const TrackPlayer = {
     }
   },
 
-  setSleepTimer(durationSeconds: number): void {
-    if (!isFiniteNumber(durationSeconds) || durationSeconds <= 0) {
+  setSleepTimer(target: SleepTimerInput): void {
+    if (!target || typeof target !== "object" || Array.isArray(target)) {
       this.clearSleepTimer();
       return;
     }
-    store.updateSleepTimer(Date.now() + durationSeconds * 1000);
-    ExpoTrackPlayerModule.setSleepTimer(durationSeconds);
+
+    const candidate = target as { duration?: unknown; afterTracks?: unknown };
+    const hasDuration = "duration" in candidate && candidate.duration !== undefined;
+    const hasAfterTracks = "afterTracks" in candidate && candidate.afterTracks !== undefined;
+
+    if (hasDuration && hasAfterTracks) {
+      console.warn(
+        "[expo-track-player] setSleepTimer expects either { duration } or { afterTracks }, not both",
+      );
+      this.clearSleepTimer();
+      return;
+    }
+
+    if (hasDuration) {
+      if (!isFiniteNumber(candidate.duration) || candidate.duration <= 0) {
+        this.clearSleepTimer();
+        return;
+      }
+      store.updateSleepTimer({
+        mode: "duration",
+        endTimestamp: Date.now() + candidate.duration * 1000,
+      });
+      ExpoTrackPlayerModule.setSleepTimer(candidate.duration);
+      return;
+    }
+
+    if (hasAfterTracks) {
+      if (!isFiniteNumber(candidate.afterTracks) || Math.floor(candidate.afterTracks) < 1) {
+        this.clearSleepTimer();
+        return;
+      }
+      const count = Math.floor(candidate.afterTracks);
+      store.updateSleepTimer({ mode: "tracks", remainingTracks: count });
+      ExpoTrackPlayerModule.setSleepTimerTracks(count);
+      return;
+    }
+
+    this.clearSleepTimer();
   },
 
   clearSleepTimer(): void {
