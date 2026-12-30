@@ -23,7 +23,7 @@ final class AutoplayManager {
   private var waitTimeoutWorkItem: DispatchWorkItem?
   private var hasEmittedTrack = false
 
-  private let emitEvent: (String, [String: Any]) -> Void
+  private let emitEvent: (TrackPlayerEvent) -> Void
   private let onPromoteToQueue: (AudioSource, AVPlayerItem, Bool) -> Void
   private let onEmitBufferingForWait: () -> Void
   private let onWaitEndedWithoutTrack: () -> Void
@@ -33,7 +33,7 @@ final class AutoplayManager {
   private static let nextWaitTimeoutSeconds: Double = 10.0
 
   init(
-    emitEvent: @escaping (String, [String: Any]) -> Void,
+    emitEvent: @escaping (TrackPlayerEvent) -> Void,
     onPromoteToQueue: @escaping (AudioSource, AVPlayerItem, Bool) -> Void,
     onEmitBufferingForWait: @escaping () -> Void,
     onWaitEndedWithoutTrack: @escaping () -> Void
@@ -78,10 +78,7 @@ final class AutoplayManager {
     activeRequestId = reqId
     state = .requested
 
-    emitEvent("autoplayTrackRequested", [
-      "requestId": reqId,
-      "currentIndex": currentIndex,
-    ])
+    emitEvent(.autoplayTrackRequested(requestId: reqId, currentIndex: currentIndex))
   }
 
   func setAutoplayTrack(requestId: String, source: AudioSource?, player: AVQueuePlayer) {
@@ -271,7 +268,6 @@ final class AutoplayManager {
   private func emitTrackChanged(_ source: AudioSource?) {
     if source == nil && !hasEmittedTrack { return }
     hasEmittedTrack = source != nil
-    let payload: [String: Any] = ["track": source?.toEventDictionary() ?? NSNull()]
-    emitEvent("autoplayTrackChanged", payload)
+    emitEvent(.autoplayTrackChanged(track: source))
   }
 }

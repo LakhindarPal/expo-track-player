@@ -1,4 +1,4 @@
-import type { AudioMetadata, Track } from "../types";
+import type { AudioMetadata, Progress, Track } from "../types";
 import type { InternalSleepTimerState } from "../types/events";
 
 import { PlaybackState, RepeatMode } from "../types";
@@ -6,7 +6,7 @@ import { PlaybackState, RepeatMode } from "../types";
 interface State {
   playbackState: PlaybackState;
   isPlaying: boolean;
-  progress: { position: number; buffered: number; duration: number };
+  progress: Progress;
   nowPlaying: number;
   activeMetadata: AudioMetadata | null;
   queue: Track[];
@@ -42,14 +42,14 @@ class TrackPlayerStore {
   private sleepTimerNow = Date.now();
   private state: State = createDefaultState();
 
-  subscribe = (listener: () => void) => {
+  subscribe = (listener: () => void): (() => void) => {
     this.listeners.add(listener);
     return () => {
       this.listeners.delete(listener);
     };
   };
 
-  subscribeSleepTimerTick = (listener: () => void) => {
+  subscribeSleepTimerTick = (listener: () => void): (() => void) => {
     this.sleepTimerTickListeners.add(listener);
     if (this.sleepTimerTickInterval === null) {
       this.sleepTimerNow = Date.now();
@@ -67,7 +67,7 @@ class TrackPlayerStore {
     };
   };
 
-  private notify() {
+  private notify(): void {
     this.listeners.forEach((listener) => {
       try {
         listener();
@@ -77,28 +77,28 @@ class TrackPlayerStore {
     });
   }
 
-  private update<K extends keyof State>(key: K, value: State[K]) {
+  private update<K extends keyof State>(key: K, value: State[K]): void {
     if (this.state[key] !== value) {
       this.state[key] = value;
       this.notify();
     }
   }
 
-  reset() {
+  reset(): void {
     this.state = createDefaultState();
     this.sleepTimerNow = Date.now();
     this.notify();
   }
 
-  updatePlaybackState(state: PlaybackState) {
+  updatePlaybackState(state: PlaybackState): void {
     this.update("playbackState", state);
   }
 
-  updateIsPlaying(isPlaying: boolean) {
+  updateIsPlaying(isPlaying: boolean): void {
     this.update("isPlaying", Boolean(isPlaying));
   }
 
-  updateProgress(position: number, buffered: number, duration: number) {
+  updateProgress(position: number, buffered: number, duration: number): void {
     const validPos = Number.isFinite(position) && position >= 0 ? position : 0;
     const validBuf = Number.isFinite(buffered) && buffered >= 0 ? buffered : 0;
     const validDur = Number.isFinite(duration) && duration >= 0 ? duration : 0;
@@ -114,7 +114,7 @@ class TrackPlayerStore {
     }
   }
 
-  updateNowPlaying(track: number, clearMetadata = true) {
+  updateNowPlaying(track: number, clearMetadata = true): void {
     const validTrack = typeof track === "number" && Number.isInteger(track) ? track : -1;
     const shouldClearMetadata = clearMetadata || validTrack < 0;
     const indexChanged = this.state.nowPlaying !== validTrack;
@@ -129,7 +129,7 @@ class TrackPlayerStore {
     this.notify();
   }
 
-  updateActiveMetadata(metadata: AudioMetadata) {
+  updateActiveMetadata(metadata: AudioMetadata): void {
     if (this.state.nowPlaying < 0 || !metadata || typeof metadata !== "object") {
       return;
     }
@@ -137,7 +137,7 @@ class TrackPlayerStore {
     this.notify();
   }
 
-  updateQueue(tracks: Track[], playbackOrder?: number[], currentIndex?: number) {
+  updateQueue(tracks: Track[], playbackOrder?: number[], currentIndex?: number): void {
     const nextQueue = Array.isArray(tracks) ? tracks : [];
     const nextOrder = Array.isArray(playbackOrder) ? playbackOrder : [];
     const nextIndex =
@@ -167,29 +167,29 @@ class TrackPlayerStore {
     this.notify();
   }
 
-  updatePlaybackOrder(playbackOrder: number[]) {
+  updatePlaybackOrder(playbackOrder: number[]): void {
     this.update("playbackOrder", Array.isArray(playbackOrder) ? playbackOrder : []);
   }
 
-  updateVolume(volume: number) {
+  updateVolume(volume: number): void {
     const validVolume = Number.isFinite(volume) ? Math.max(0, Math.min(1, volume)) : 1.0;
     this.update("volume", validVolume);
   }
 
-  updatePlaybackSpeed(speed: number) {
+  updatePlaybackSpeed(speed: number): void {
     const validSpeed = Number.isFinite(speed) ? Math.max(0.1, Math.min(2.0, speed)) : 1.0;
     this.update("playbackSpeed", validSpeed);
   }
 
-  updateShuffleMode(enabled: boolean) {
+  updateShuffleMode(enabled: boolean): void {
     this.update("shuffleMode", Boolean(enabled));
   }
 
-  updateRepeatMode(mode: RepeatMode) {
+  updateRepeatMode(mode: RepeatMode): void {
     this.update("repeatMode", mode);
   }
 
-  updateSleepTimer(timer: InternalSleepTimerState | null) {
+  updateSleepTimer(timer: InternalSleepTimerState | null): void {
     let next: InternalSleepTimerState | null = null;
     if (timer && typeof timer === "object") {
       if (
@@ -230,24 +230,24 @@ class TrackPlayerStore {
     this.notify();
   }
 
-  updateAutoplayTrack(track: Track | null) {
+  updateAutoplayTrack(track: Track | null): void {
     this.update("autoplayTrack", track ?? null);
   }
 
-  getPlaybackStateSnapshot = () => this.state.playbackState;
-  getIsPlayingSnapshot = () => this.state.isPlaying;
-  getProgressSnapshot = () => this.state.progress;
-  getNowPlayingSnapshot = () => this.state.nowPlaying;
-  getActiveMetadataSnapshot = () => this.state.activeMetadata;
-  getQueueSnapshot = () => this.state.queue;
-  getPlaybackOrderSnapshot = () => this.state.playbackOrder;
-  getVolumeSnapshot = () => this.state.volume;
-  getPlaybackSpeedSnapshot = () => this.state.playbackSpeed;
-  getShuffleModeSnapshot = () => this.state.shuffleMode;
-  getRepeatModeSnapshot = () => this.state.repeatMode;
-  getSleepTimerSnapshot = () => this.state.sleepTimer;
-  getSleepTimerNowSnapshot = () => this.sleepTimerNow;
-  getAutoplayTrackSnapshot = () => this.state.autoplayTrack;
+  getPlaybackStateSnapshot = (): PlaybackState => this.state.playbackState;
+  getIsPlayingSnapshot = (): boolean => this.state.isPlaying;
+  getProgressSnapshot = (): Progress => this.state.progress;
+  getNowPlayingSnapshot = (): number => this.state.nowPlaying;
+  getActiveMetadataSnapshot = (): AudioMetadata | null => this.state.activeMetadata;
+  getQueueSnapshot = (): Track[] => this.state.queue;
+  getPlaybackOrderSnapshot = (): number[] => this.state.playbackOrder;
+  getVolumeSnapshot = (): number => this.state.volume;
+  getPlaybackSpeedSnapshot = (): number => this.state.playbackSpeed;
+  getShuffleModeSnapshot = (): boolean => this.state.shuffleMode;
+  getRepeatModeSnapshot = (): RepeatMode => this.state.repeatMode;
+  getSleepTimerSnapshot = (): InternalSleepTimerState | null => this.state.sleepTimer;
+  getSleepTimerNowSnapshot = (): number => this.sleepTimerNow;
+  getAutoplayTrackSnapshot = (): Track | null => this.state.autoplayTrack;
 }
 
 export const store = new TrackPlayerStore();

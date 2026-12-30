@@ -1,9 +1,11 @@
 import { EventEmitter } from "expo-modules-core";
 
+import type { InternalEventMap } from "../types/events";
 import type {
   AudioMetadata,
   BrowseNode,
   ErrorCode,
+  QueueChangedReason,
   RemoteControlConfig,
   SetQueueOptions,
   SetupOptions,
@@ -41,7 +43,7 @@ import { SleepTimerController } from "./SleepTimerController";
 import { TrackSourceController } from "./TrackSourceController";
 import { WebIcyMetadataExtractor } from "./utils/WebIcyMetadataExtractor";
 
-export class WebTrackPlayer extends EventEmitter<Record<string, (...args: unknown[]) => void>> {
+export class WebTrackPlayer extends EventEmitter<InternalEventMap> {
   private readonly queueOrder = new QueueOrder();
   private readonly autoplay: AutoplayController;
   private readonly trackSource: TrackSourceController;
@@ -148,7 +150,7 @@ export class WebTrackPlayer extends EventEmitter<Record<string, (...args: unknow
       next: () => this.next(),
       previous: () => this.previous(),
       seekTo: (pos) => this.seekTo(pos),
-      emit: (evt, payload) => this.emit(evt, payload),
+      emit: (evt, ...args) => this.emit(evt, ...args),
     });
 
     this.icyExtractor = new WebIcyMetadataExtractor((metadata) => {
@@ -590,7 +592,7 @@ export class WebTrackPlayer extends EventEmitter<Record<string, (...args: unknow
     this.emitState(PlaybackState.Idle);
   }
 
-  private afterQueueMutation(reason: string): void {
+  private afterQueueMutation(reason: QueueChangedReason): void {
     this.autoplay.cancel();
     this.emitQueueChanged(reason);
     this.preloadNextIfNeeded();
@@ -736,7 +738,7 @@ export class WebTrackPlayer extends EventEmitter<Record<string, (...args: unknow
     this.emit(INTERNAL_STATE_CHANGED, { state: PlaybackState.Error });
   }
 
-  private emitQueueChanged(reason: string): void {
+  private emitQueueChanged(reason: QueueChangedReason): void {
     this.emit(INTERNAL_QUEUE_CHANGED, {
       tracks: [...this.queueOrder.tracks],
       playbackOrder: [...this.queueOrder.playbackOrder],

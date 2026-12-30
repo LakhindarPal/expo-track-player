@@ -15,6 +15,7 @@ import androidx.core.app.NotificationCompat
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.session.MediaStyleNotificationHelper
 import expo.modules.trackplayer.models.Metadata
+import expo.modules.trackplayer.models.RemoteCommandType
 import expo.modules.trackplayer.service.TrackPlayerService.Companion.ACTION_NEXT_TRACK
 import expo.modules.trackplayer.service.TrackPlayerService.Companion.ACTION_PAUSE
 import expo.modules.trackplayer.service.TrackPlayerService.Companion.ACTION_PLAY
@@ -33,7 +34,7 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 
 @OptIn(UnstableApi::class)
-class MediaNotificationProvider(private val service: TrackPlayerService) {
+internal class MediaNotificationProvider(private val service: TrackPlayerService) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var currentArtworkUrl: String? = null
     private var currentArtwork: Bitmap? = null
@@ -132,7 +133,8 @@ class MediaNotificationProvider(private val service: TrackPlayerService) {
             val caps = service.currentOptions?.capabilities.orEmpty()
 
             if (
-                caps.contains("previous") && service.currentPlayable?.supportsPreviousTrack == true
+                caps.contains(RemoteCommandType.PREVIOUS) &&
+                    service.currentPlayable?.supportsPreviousTrack == true
             ) {
                 builder.addAction(
                     NotificationCompat.Action(
@@ -142,7 +144,7 @@ class MediaNotificationProvider(private val service: TrackPlayerService) {
                     )
                 )
                 compactViewIndices.add(currentIndex++)
-            } else if (caps.contains("jump-backward")) {
+            } else if (caps.contains(RemoteCommandType.JUMP_BACKWARD)) {
                 builder.addAction(
                     NotificationCompat.Action(
                         androidx.media3.session.R.drawable.media3_icon_skip_back,
@@ -168,7 +170,10 @@ class MediaNotificationProvider(private val service: TrackPlayerService) {
             )
             compactViewIndices.add(currentIndex++)
 
-            if (caps.contains("next") && service.currentPlayable?.supportsNextTrack == true) {
+            if (
+                caps.contains(RemoteCommandType.NEXT) &&
+                    service.currentPlayable?.supportsNextTrack == true
+            ) {
                 builder.addAction(
                     NotificationCompat.Action(
                         androidx.media3.session.R.drawable.media3_icon_next,
@@ -177,7 +182,7 @@ class MediaNotificationProvider(private val service: TrackPlayerService) {
                     )
                 )
                 compactViewIndices.add(currentIndex)
-            } else if (caps.contains("jump-forward")) {
+            } else if (caps.contains(RemoteCommandType.JUMP_FORWARD)) {
                 builder.addAction(
                     NotificationCompat.Action(
                         androidx.media3.session.R.drawable.media3_icon_skip_forward,

@@ -16,8 +16,10 @@ import androidx.media3.session.SessionCommand
 import expo.modules.kotlin.AppContext
 import expo.modules.trackplayer.managers.BrowseTreeRepository
 import expo.modules.trackplayer.models.Metadata
+import expo.modules.trackplayer.models.RemoteCommandType
 import expo.modules.trackplayer.models.RemoteControlConfig
 import expo.modules.trackplayer.models.SetQueueOptions
+import expo.modules.trackplayer.models.TrackPlayerEvent
 import expo.modules.trackplayer.player.AudioPlaylist
 import expo.modules.trackplayer.player.LockScreenPlayable
 import java.lang.ref.WeakReference
@@ -30,13 +32,13 @@ class TrackPlayerService : MediaLibraryService() {
     internal var mediaSession: MediaLibrarySession? = null
     internal var sessionMetadataPlayer: MetadataInjectingPlayer? = null
     internal var currentMetadata: Metadata? = null
-    var currentPlayable: LockScreenPlayable? = null
-    var currentOptions: RemoteControlConfig? = null
+    internal var currentPlayable: LockScreenPlayable? = null
+    internal var currentOptions: RemoteControlConfig? = null
 
-    val notificationProvider = MediaNotificationProvider(this)
+    internal val notificationProvider = MediaNotificationProvider(this)
 
     private var weakContext: WeakReference<AppContext>? = null
-    var appContext: AppContext?
+    internal var appContext: AppContext?
         get() = weakContext?.get()
         set(value) {
             weakContext = value?.let(::WeakReference)
@@ -71,19 +73,19 @@ class TrackPlayerService : MediaLibraryService() {
             when (intent?.action) {
                 ACTION_PLAY ->
                     if (shouldPlayInSilentMode()) {
-                        currentPlayable?.emitRemoteEvent("remotePlay")
+                        currentPlayable?.emitRemoteEvent(TrackPlayerEvent.RemotePlay)
                         currentPlayer.play()
                     }
                 ACTION_PAUSE -> {
-                    currentPlayable?.emitRemoteEvent("remotePause")
+                    currentPlayable?.emitRemoteEvent(TrackPlayerEvent.RemotePause)
                     currentPlayer.pause()
                 }
                 ACTION_TOGGLE ->
                     if (currentPlayer.isPlaying) {
-                        currentPlayable?.emitRemoteEvent("remotePause")
+                        currentPlayable?.emitRemoteEvent(TrackPlayerEvent.RemotePause)
                         currentPlayer.pause()
                     } else if (shouldPlayInSilentMode()) {
-                        currentPlayable?.emitRemoteEvent("remotePlay")
+                        currentPlayable?.emitRemoteEvent(TrackPlayerEvent.RemotePlay)
                         currentPlayer.play()
                     }
                 ACTION_STOP -> stopPlayback()
@@ -129,10 +131,10 @@ class TrackPlayerService : MediaLibraryService() {
     private fun updateSessionCustomLayout(isPlaying: Boolean) {
         val session = mediaSession ?: return
         val caps = currentOptions?.capabilities.orEmpty()
-        val hasPrev = caps.contains("previous") && supportsPreviousTrack()
-        val hasNext = caps.contains("next") && supportsNextTrack()
-        val hasBack = caps.contains("jump-backward")
-        val hasForward = caps.contains("jump-forward")
+        val hasPrev = caps.contains(RemoteCommandType.PREVIOUS) && supportsPreviousTrack()
+        val hasNext = caps.contains(RemoteCommandType.NEXT) && supportsNextTrack()
+        val hasBack = caps.contains(RemoteCommandType.JUMP_BACKWARD)
+        val hasForward = caps.contains(RemoteCommandType.JUMP_FORWARD)
 
         val buttons = buildList {
             if (hasBack) {
@@ -223,47 +225,47 @@ class TrackPlayerService : MediaLibraryService() {
         val isLive = options?.isLiveStream ?: playable.isLive
         return object : ForwardingPlayer(playable.player) {
             override fun play() {
-                playable.emitRemoteEvent("remotePlay")
+                playable.emitRemoteEvent(TrackPlayerEvent.RemotePlay)
                 super.play()
             }
 
             override fun pause() {
-                playable.emitRemoteEvent("remotePause")
+                playable.emitRemoteEvent(TrackPlayerEvent.RemotePause)
                 super.pause()
             }
 
             override fun stop() {
-                playable.emitRemoteEvent("remoteStop")
+                playable.emitRemoteEvent(TrackPlayerEvent.RemoteStop)
                 playable.stop()
             }
 
             override fun seekToNextMediaItem() {
-                playable.emitRemoteEvent("remoteNext")
+                playable.emitRemoteEvent(TrackPlayerEvent.RemoteNext)
                 playable.nextTrack()
             }
 
             override fun seekToPreviousMediaItem() {
-                playable.emitRemoteEvent("remotePrevious")
+                playable.emitRemoteEvent(TrackPlayerEvent.RemotePrevious)
                 playable.previousTrack()
             }
 
             override fun seekToNext() {
-                playable.emitRemoteEvent("remoteNext")
+                playable.emitRemoteEvent(TrackPlayerEvent.RemoteNext)
                 playable.nextTrack()
             }
 
             override fun seekToPrevious() {
-                playable.emitRemoteEvent("remotePrevious")
+                playable.emitRemoteEvent(TrackPlayerEvent.RemotePrevious)
                 playable.previousTrack()
             }
 
             override fun seekTo(positionMs: Long) {
-                playable.emitRemoteEvent("remoteSeek", mapOf("position" to positionMs / 1000.0))
+                playable.emitRemoteEvent(TrackPlayerEvent.RemoteSeek(positionMs / 1000.0))
                 super.seekTo(positionMs)
             }
 
             override fun seekTo(mediaItemIndex: Int, positionMs: Long) {
-                playable.emitRemoteEvent("remoteSeek", mapOf("position" to positionMs / 1000.0))
+                playable.emitRemoteEvent(TrackPlayerEvent.RemoteSeek(positionMs / 1000.0))
                 super.seekTo(mediaItemIndex, positionMs)
             }
 
@@ -318,7 +320,7 @@ class TrackPlayerService : MediaLibraryService() {
         }
     }
 
-    fun setPlayableOptions(
+    internal fun setPlayableOptions(
         playable: LockScreenPlayable,
         metadata: Metadata?,
         options: RemoteControlConfig?,
@@ -337,7 +339,7 @@ class TrackPlayerService : MediaLibraryService() {
         rebuildSession(playable, metadata, options, startInForeground = isSwitch)
     }
 
-    fun setPlayableMetadata(playable: LockScreenPlayable, metadata: Metadata?) {
+    internal fun setPlayableMetadata(playable: LockScreenPlayable, metadata: Metadata?) {
         if (playable != currentPlayable || metadata == currentMetadata) return
         currentMetadata = metadata
         sessionMetadataPlayer?.updateMetadata(metadata)
@@ -371,7 +373,7 @@ class TrackPlayerService : MediaLibraryService() {
 
     fun stopPlayback() {
         currentPlayable?.let {
-            it.emitRemoteEvent("remoteStop")
+            it.emitRemoteEvent(TrackPlayerEvent.RemoteStop)
             it.stop()
         }
     }
@@ -379,7 +381,7 @@ class TrackPlayerService : MediaLibraryService() {
     fun seekForward() {
         val playable = currentPlayable ?: return
         val intervalSec = currentOptions?.forwardInterval ?: 10.0
-        playable.emitRemoteEvent("remoteForward", mapOf("interval" to intervalSec))
+        playable.emitRemoteEvent(TrackPlayerEvent.RemoteForward(intervalSec))
         playable.player.seekTo(
             playable.player.currentPosition + (intervalSec * 1000.0).toLong().coerceAtLeast(100L)
         )
@@ -388,7 +390,7 @@ class TrackPlayerService : MediaLibraryService() {
     fun seekBackward() {
         val playable = currentPlayable ?: return
         val intervalSec = currentOptions?.backwardInterval ?: 10.0
-        playable.emitRemoteEvent("remoteBackward", mapOf("interval" to intervalSec))
+        playable.emitRemoteEvent(TrackPlayerEvent.RemoteBackward(intervalSec))
         playable.player.seekTo(
             (playable.player.currentPosition - (intervalSec * 1000.0).toLong().coerceAtLeast(100L))
                 .coerceAtLeast(0L)
@@ -399,7 +401,7 @@ class TrackPlayerService : MediaLibraryService() {
         currentPlayable
             ?.takeIf { it.supportsNextTrack }
             ?.let {
-                it.emitRemoteEvent("remoteNext")
+                it.emitRemoteEvent(TrackPlayerEvent.RemoteNext)
                 it.nextTrack()
             }
     }
@@ -408,7 +410,7 @@ class TrackPlayerService : MediaLibraryService() {
         currentPlayable
             ?.takeIf { it.supportsPreviousTrack }
             ?.let {
-                it.emitRemoteEvent("remotePrevious")
+                it.emitRemoteEvent(TrackPlayerEvent.RemotePrevious)
                 it.previousTrack()
             }
     }
@@ -417,7 +419,7 @@ class TrackPlayerService : MediaLibraryService() {
 
     fun supportsPreviousTrack() = currentPlayable?.supportsPreviousTrack == true
 
-    fun supportsStop() = currentOptions?.capabilities?.contains("stop") == true
+    fun supportsStop() = currentOptions?.capabilities?.contains(RemoteCommandType.STOP) == true
 
     fun playBrowseSiblings(mediaId: String): Boolean {
         val (tracks, startIndex) =

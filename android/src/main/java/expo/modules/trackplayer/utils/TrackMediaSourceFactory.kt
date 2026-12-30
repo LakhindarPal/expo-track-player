@@ -11,7 +11,7 @@ import androidx.media3.exoplayer.upstream.LoadErrorHandlingPolicy
 import expo.modules.trackplayer.models.AudioSource
 
 @UnstableApi
-class TrackMediaSourceFactory(
+internal class TrackMediaSourceFactory(
     private val context: Context,
     private val baseDataSourceFactory: DataSource.Factory,
 ) : MediaSource.Factory {

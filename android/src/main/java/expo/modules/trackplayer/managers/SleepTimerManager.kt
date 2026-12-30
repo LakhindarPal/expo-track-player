@@ -2,25 +2,26 @@ package expo.modules.trackplayer.managers
 
 import android.os.Handler
 import android.os.Looper
+import expo.modules.trackplayer.models.SleepTimerMode
+import expo.modules.trackplayer.models.SleepTimerState
 
 /** Manages mutually exclusive wall-clock duration and after-tracks sleep timers on Android. */
 internal class SleepTimerManager(
     private val onPause: () -> Unit,
     private val onPauseAtEndChanged: (Boolean) -> Unit,
-    private val onStateChanged: (Map<String, Any?>?) -> Unit,
-    private val onTriggered: (String) -> Unit,
+    private val onStateChanged: (SleepTimerState?) -> Unit,
+    private val onTriggered: (SleepTimerMode) -> Unit,
     private val clock: () -> Long = { System.currentTimeMillis() },
     private val schedule: (delayMs: Long, action: () -> Unit) -> () -> Unit = defaultScheduler(),
 ) {
     private var cancelScheduled: (() -> Unit)? = null
-    private var mode: String? = null
-    private var endTimestampMs: Long? = null
+    private var state: SleepTimerState? = null
 
-    var remainingTracks: Int? = null
-        private set
+    val remainingTracks: Int?
+        get() = (state as? SleepTimerState.Tracks)?.remainingTracks
 
     val shouldPauseAtEnd: Boolean
-        get() = mode == "tracks" && remainingTracks == 1
+        get() = (state as? SleepTimerState.Tracks)?.remainingTracks == 1
 
     fun startDuration(durationSeconds: Double) {
         if (!durationSeconds.isFinite() || durationSeconds <= 0.0) {
@@ -28,24 +29,21 @@ internal class SleepTimerManager(
             return
         }
         cancelScheduledOnly()
-        remainingTracks = null
         onPauseAtEndChanged(false)
 
         val delayMs = (durationSeconds * 1000.0).toLong().coerceAtLeast(1L)
         val endMs = clock() + delayMs
-        mode = "duration"
-        endTimestampMs = endMs
-        onStateChanged(mapOf("mode" to "duration", "endTimestamp" to endMs.toDouble()))
+        val nextState = SleepTimerState.Duration(endMs.toDouble())
+        state = nextState
+        onStateChanged(nextState)
 
         cancelScheduled =
             schedule(delayMs) {
                 cancelScheduled = null
-                mode = null
-                endTimestampMs = null
-                remainingTracks = null
+                state = null
                 onStateChanged(null)
                 onPause()
-                onTriggered("duration")
+                onTriggered(SleepTimerMode.DURATION)
             }
     }
 
@@ -55,11 +53,10 @@ internal class SleepTimerManager(
             return
         }
         cancelScheduledOnly()
-        endTimestampMs = null
-        mode = "tracks"
-        remainingTracks = count
+        val nextState = SleepTimerState.Tracks(count)
+        state = nextState
         onPauseAtEndChanged(count == 1)
-        onStateChanged(mapOf("mode" to "tracks", "remainingTracks" to count))
+        onStateChanged(nextState)
     }
 
     /**
@@ -67,42 +64,36 @@ internal class SleepTimerManager(
      * hit zero and paused playback.
      */
     fun onTrackCompleted(hasNextOrRepeat: Boolean): Boolean {
-        if (mode != "tracks") return false
-        val current = remainingTracks ?: return false
+        val current = (state as? SleepTimerState.Tracks)?.remainingTracks ?: return false
         val nextRemaining = current - 1
 
         if (nextRemaining <= 0) {
-            mode = null
-            endTimestampMs = null
-            remainingTracks = null
+            state = null
             onPauseAtEndChanged(false)
             onStateChanged(null)
             onPause()
-            onTriggered("tracks")
+            onTriggered(SleepTimerMode.TRACKS)
             return true
         }
 
         if (!hasNextOrRepeat) {
-            mode = null
-            endTimestampMs = null
-            remainingTracks = null
+            state = null
             onPauseAtEndChanged(false)
             onStateChanged(null)
             return false
         }
 
-        remainingTracks = nextRemaining
+        val nextState = SleepTimerState.Tracks(nextRemaining)
+        state = nextState
         onPauseAtEndChanged(nextRemaining == 1)
-        onStateChanged(mapOf("mode" to "tracks", "remainingTracks" to nextRemaining))
+        onStateChanged(nextState)
         return false
     }
 
     fun clear() {
         cancelScheduledOnly()
-        val wasActive = mode != null
-        mode = null
-        endTimestampMs = null
-        remainingTracks = null
+        val wasActive = state != null
+        state = null
         onPauseAtEndChanged(false)
         if (wasActive) {
             onStateChanged(null)

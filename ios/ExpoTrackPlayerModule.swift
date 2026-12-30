@@ -3,7 +3,7 @@ import ExpoModulesCore
 
 public class ExpoTrackPlayerModule: Module {
   var singletonPlaylist: AudioPlaylist? = nil
-  var audioMixing: String = "exclusive"
+  var audioMixing: AudioMixingMode = .exclusive
   var interruptedPlayers = Set<String>()
   var playerVolumes = [String: Float]()
 
@@ -55,12 +55,12 @@ public class ExpoTrackPlayerModule: Module {
     AsyncFunction("setup") { (options: SetupOptions?, promise: Promise) in
       DispatchQueue.main.async {
         if self.singletonPlaylist == nil {
-          let mixing = options?.audioMixing ?? "exclusive"
+          let mixing = options?.audioMixing ?? .exclusive
           self.audioMixing = mixing
 
           let session = AVAudioSession.sharedInstance()
-          let mode: AVAudioSession.Mode = (options?.contentType == "speech") ? .spokenAudio : .default
-          let categoryOptions: AVAudioSession.CategoryOptions = (mixing == "mix") ? [.mixWithOthers] : []
+          let mode: AVAudioSession.Mode = (options?.contentType == .speech) ? .spokenAudio : .default
+          let categoryOptions: AVAudioSession.CategoryOptions = (mixing == .mix) ? [.mixWithOthers] : []
           try? session.setCategory(.playback, mode: mode, options: categoryOptions)
 
           let avQueuePlayer = AVQueuePlayer(items: [])
@@ -68,8 +68,8 @@ public class ExpoTrackPlayerModule: Module {
             player: avQueuePlayer,
             intervalMs: 500.0,
             options: options,
-            emitEvent: { [weak self] event, payload in
-              self?.sendEvent(event, payload)
+            emitEvent: { [weak self] event in
+              self?.sendEvent(event.name, event.payload)
             }
           )
           self.singletonPlaylist = playlist

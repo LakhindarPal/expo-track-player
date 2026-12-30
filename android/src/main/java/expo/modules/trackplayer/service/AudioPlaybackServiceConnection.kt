@@ -13,7 +13,7 @@ import expo.modules.kotlin.AppContext
 import expo.modules.trackplayer.player.LockScreenPlayable
 import java.lang.ref.WeakReference
 
-enum class ServiceBindingState {
+internal enum class ServiceBindingState {
     UNBOUND,
     BINDING,
     BOUND,
@@ -21,10 +21,10 @@ enum class ServiceBindingState {
 }
 
 @OptIn(UnstableApi::class)
-class AudioPlaybackServiceBinder(val service: TrackPlayerService) : Binder()
+internal class AudioPlaybackServiceBinder(val service: TrackPlayerService) : Binder()
 
 @OptIn(UnstableApi::class)
-class AudioPlaybackServiceConnection(
+internal class AudioPlaybackServiceConnection(
     private val playableRef: WeakReference<LockScreenPlayable>,
     appContext: AppContext,
 ) : ServiceConnection {

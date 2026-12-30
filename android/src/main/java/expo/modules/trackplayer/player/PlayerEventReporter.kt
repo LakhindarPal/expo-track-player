@@ -10,6 +10,9 @@ import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
+import expo.modules.trackplayer.models.PlaybackErrorCode
+import expo.modules.trackplayer.models.PlaybackStateValue
+import expo.modules.trackplayer.models.TrackPlayerEvent
 
 /**
  * Focused Media3 listener and periodic progress reporter for [AudioPlaylist]. Avoids multi-level
@@ -19,7 +22,7 @@ import androidx.media3.exoplayer.ExoPlayer
 internal class PlayerEventReporter(
     private val player: ExoPlayer,
     private val updateIntervalMs: Long,
-    private val emitEvent: (String, Map<String, Any?>?) -> Unit,
+    private val emitEvent: (TrackPlayerEvent) -> Unit,
     private val onProgressTick: (positionMs: Long, durationMs: Long, isPlaying: Boolean) -> Unit,
     private val onMediaItemTransition: (mediaItem: MediaItem?, reason: Int) -> Unit,
     private val onPlaybackEnded: () -> Unit,
@@ -29,14 +32,14 @@ internal class PlayerEventReporter(
     private val isSourceRequestPending: () -> Boolean = { false },
     private val onPlayWhenReadyEndOfMediaItem: (() -> Unit)? = null,
     private val onPlayerErrorIntercept:
-        ((error: PlaybackException, code: String, message: String) -> Boolean)? =
+        ((error: PlaybackException, code: PlaybackErrorCode, message: String) -> Boolean)? =
         null,
 ) {
     @Volatile
     var isPlayingSnapshot = false
         private set
 
-    var lastReportedState = "idle"
+    var lastReportedState: PlaybackStateValue = PlaybackStateValue.IDLE
     private var hasErrorState = false
     private var isUpdating = false
 
@@ -115,13 +118,12 @@ internal class PlayerEventReporter(
             }
 
             override fun onVolumeChanged(volume: Float) {
-                emitEvent("volumeChanged", mapOf("volume" to volume.toDouble()))
+                emitEvent(TrackPlayerEvent.VolumeChanged(volume.toDouble()))
             }
 
             override fun onPlaybackParametersChanged(playbackParameters: PlaybackParameters) {
                 emitEvent(
-                    "playbackSpeedChanged",
-                    mapOf("speed" to playbackParameters.speed.toDouble()),
+                    TrackPlayerEvent.PlaybackSpeedChanged(playbackParameters.speed.toDouble())
                 )
             }
 
@@ -149,19 +151,18 @@ internal class PlayerEventReporter(
         val buffered =
             if (player.bufferedPosition != C.TIME_UNSET) player.bufferedPosition / 1000.0 else 0.0
         emitEvent(
-            "playbackProgress",
-            mapOf(
-                "position" to (player.currentPosition / 1000.0).coerceAtLeast(0.0),
-                "bufferedPosition" to buffered,
-                "duration" to duration,
-            ),
+            TrackPlayerEvent.PlaybackProgress(
+                position = (player.currentPosition / 1000.0).coerceAtLeast(0.0),
+                bufferedPosition = buffered,
+                duration = duration,
+            )
         )
     }
 
     fun emitIsPlayingIfChanged(isPlaying: Boolean) {
         if (isPlaying == isPlayingSnapshot) return
         isPlayingSnapshot = isPlaying
-        emitEvent("isPlayingChanged", mapOf("isPlaying" to isPlaying))
+        emitEvent(TrackPlayerEvent.IsPlayingChanged(isPlaying))
     }
 
     fun clearErrorState() {
@@ -169,25 +170,20 @@ internal class PlayerEventReporter(
     }
 
     fun sendPlaybackStateUpdate(error: String? = null) {
-        val stateStr =
+        val state =
             when {
-                isSourceRequestPending() -> "buffering"
+                isSourceRequestPending() -> PlaybackStateValue.BUFFERING
                 player.playbackState == Player.STATE_IDLE ->
-                    if (hasErrorState || player.playerError != null) "error" else "idle"
-                player.playbackState == Player.STATE_BUFFERING -> "buffering"
-                player.playbackState == Player.STATE_READY -> "ready"
-                player.playbackState == Player.STATE_ENDED -> "ended"
-                else -> "idle"
+                    if (hasErrorState || player.playerError != null) PlaybackStateValue.ERROR
+                    else PlaybackStateValue.IDLE
+                player.playbackState == Player.STATE_BUFFERING -> PlaybackStateValue.BUFFERING
+                player.playbackState == Player.STATE_READY -> PlaybackStateValue.READY
+                player.playbackState == Player.STATE_ENDED -> PlaybackStateValue.ENDED
+                else -> PlaybackStateValue.IDLE
             }
-        if (stateStr == lastReportedState && error == null) return
-        lastReportedState = stateStr
-        emitEvent(
-            "playbackStateChanged",
-            buildMap {
-                put("state", stateStr)
-                if (error != null) put("error", error)
-            },
-        )
+        if (state == lastReportedState && error == null) return
+        lastReportedState = state
+        emitEvent(TrackPlayerEvent.PlaybackStateChanged(state = state, error = error))
     }
 
     private fun startUpdating() {
@@ -204,10 +200,10 @@ internal class PlayerEventReporter(
                 PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS,
                 PlaybackException.ERROR_CODE_IO_FILE_NOT_FOUND,
                 PlaybackException.ERROR_CODE_IO_NO_PERMISSION,
-                PlaybackException.ERROR_CODE_IO_UNSPECIFIED -> "network"
+                PlaybackException.ERROR_CODE_IO_UNSPECIFIED -> PlaybackErrorCode.NETWORK
 
                 PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT,
-                PlaybackException.ERROR_CODE_TIMEOUT -> "timeout"
+                PlaybackException.ERROR_CODE_TIMEOUT -> PlaybackErrorCode.TIMEOUT
 
                 PlaybackException.ERROR_CODE_DECODER_INIT_FAILED,
                 PlaybackException.ERROR_CODE_DECODING_FAILED,
@@ -216,9 +212,10 @@ internal class PlayerEventReporter(
                 PlaybackException.ERROR_CODE_PARSING_CONTAINER_MALFORMED,
                 PlaybackException.ERROR_CODE_PARSING_CONTAINER_UNSUPPORTED,
                 PlaybackException.ERROR_CODE_PARSING_MANIFEST_MALFORMED,
-                PlaybackException.ERROR_CODE_PARSING_MANIFEST_UNSUPPORTED -> "decoding"
+                PlaybackException.ERROR_CODE_PARSING_MANIFEST_UNSUPPORTED ->
+                    PlaybackErrorCode.DECODING
 
-                else -> "unknown"
+                else -> PlaybackErrorCode.UNKNOWN
             }
         val message = error.message ?: "Playback error"
         if (onPlayerErrorIntercept?.invoke(error, code, message) == true) {
@@ -233,16 +230,9 @@ internal class PlayerEventReporter(
         emitError(code, message, player.currentMediaItemIndex)
     }
 
-    fun emitError(code: String, message: String, trackIndex: Int) {
+    fun emitError(code: PlaybackErrorCode, message: String, trackIndex: Int) {
         hasErrorState = true
-        emitEvent(
-            "playbackError",
-            mapOf(
-                "code" to code,
-                "message" to message,
-                "trackIndex" to trackIndex,
-            ),
-        )
+        emitEvent(TrackPlayerEvent.PlaybackError(code, message, trackIndex))
         sendPlaybackStateUpdate()
     }
 }

@@ -17,7 +17,7 @@ struct AutoplayManagerTests {
     var requestedCount = 0
     let player = AVQueuePlayer()
     let manager = AutoplayManager(
-      emitEvent: { _, _ in requestedCount += 1 },
+      emitEvent: { _ in requestedCount += 1 },
       onPromoteToQueue: { _, _, _ in },
       onEmitBufferingForWait: {},
       onWaitEndedWithoutTrack: {}
@@ -54,8 +54,8 @@ struct AutoplayManagerTests {
     var requestIds: [String] = []
     let player = AVQueuePlayer()
     let manager = AutoplayManager(
-      emitEvent: { name, payload in
-        if name == "autoplayTrackRequested", let id = payload["requestId"] as? String {
+      emitEvent: { event in
+        if case .autoplayTrackRequested(let id, _) = event {
           requestIds.append(id)
         }
       },
@@ -111,7 +111,11 @@ struct AutoplayManagerTests {
     var endedCount = 0
     let player = AVQueuePlayer()
     let manager = AutoplayManager(
-      emitEvent: { _, payload in lastRequestId = (payload["requestId"] as? String) ?? "" },
+      emitEvent: { event in
+        if case .autoplayTrackRequested(let id, _) = event {
+          lastRequestId = id
+        }
+      },
       onPromoteToQueue: { _, _, _ in },
       onEmitBufferingForWait: { bufferingCount += 1 },
       onWaitEndedWithoutTrack: { endedCount += 1 }
@@ -154,7 +158,11 @@ struct AutoplayManagerTests {
     var promotedIds: [String] = []
     let player = AVQueuePlayer()
     let manager = AutoplayManager(
-      emitEvent: { _, payload in lastRequestId = (payload["requestId"] as? String) ?? "" },
+      emitEvent: { event in
+        if case .autoplayTrackRequested(let id, _) = event {
+          lastRequestId = id
+        }
+      },
       onPromoteToQueue: { source, _, alreadyStaged in
         if !alreadyStaged, let id = source.id {
           promotedIds.append(id)
@@ -192,7 +200,7 @@ struct AutoplayManagerTests {
   func cancelOnModeChange() {
     let player = AVQueuePlayer()
     let manager = AutoplayManager(
-      emitEvent: { _, _ in },
+      emitEvent: { _ in },
       onPromoteToQueue: { _, _, _ in },
       onEmitBufferingForWait: {},
       onWaitEndedWithoutTrack: {}
@@ -223,15 +231,14 @@ struct AutoplayManagerTests {
     var emittedTracks: [String?] = []
     let player = AVQueuePlayer()
     let manager = AutoplayManager(
-      emitEvent: { name, payload in
-        if name == "autoplayTrackRequested", let id = payload["requestId"] as? String {
+      emitEvent: { event in
+        switch event {
+        case .autoplayTrackRequested(let id, _):
           lastRequestId = id
-        } else if name == "autoplayTrackChanged" {
-          if let dict = payload["track"] as? [String: Any] {
-            emittedTracks.append(dict["id"] as? String)
-          } else {
-            emittedTracks.append(nil)
-          }
+        case .autoplayTrackChanged(let track):
+          emittedTracks.append(track?.id)
+        default:
+          break
         }
       },
       onPromoteToQueue: { _, _, _ in },

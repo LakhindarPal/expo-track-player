@@ -26,8 +26,8 @@ struct TrackSourceManagerTests {
 
     #expect(manager.needsProactiveRefresh(index: 0, source: makeSource()) == nil)
     #expect(manager.needsProactiveRefresh(index: 0, source: makeSource(expiresAt: 25_000)) == nil)
-    #expect(manager.needsProactiveRefresh(index: 0, source: makeSource(uri: "  ")) == "missing")
-    #expect(manager.needsProactiveRefresh(index: 0, source: makeSource(expiresAt: 19_000)) == "expired")
+    #expect(manager.needsProactiveRefresh(index: 0, source: makeSource(uri: "  ")) == .missing)
+    #expect(manager.needsProactiveRefresh(index: 0, source: makeSource(expiresAt: 19_000)) == .expired)
 
     manager.hasListener = false
     #expect(manager.needsProactiveRefresh(index: 0, source: makeSource(uri: "")) == nil)
@@ -61,10 +61,10 @@ struct TrackSourceManagerTests {
 
     manager.request(
       index: 0,
-      reason: "error",
+      reason: .error,
       resumeTime: 30,
       wasPlaying: true,
-      errorCode: "network",
+      errorCode: .network,
       errorMessage: "HTTP 403"
     )
     #expect(!manager.canRetryError(index: 0))
@@ -83,12 +83,12 @@ struct TrackSourceManagerTests {
     manager.resetAttemptState()
     #expect(manager.canRetryError(index: 0))
 
-    manager.request(index: 0, reason: "missing", resumeTime: 0, wasPlaying: true)
+    manager.request(index: 0, reason: .missing, resumeTime: 0, wasPlaying: true)
     manager.resolve(requestId: requests[1].requestId, patch: nil)
     #expect(failedCount == 1)
 
     manager.resetAttemptState()
-    manager.request(index: 0, reason: "missing", resumeTime: 0, wasPlaying: true)
+    manager.request(index: 0, reason: .missing, resumeTime: 0, wasPlaying: true)
     var blank = TrackSourcePatch()
     blank.uri = "   "
     manager.resolve(requestId: requests[2].requestId, patch: blank)
@@ -109,12 +109,12 @@ struct TrackSourceManagerTests {
     manager.hasListener = true
 
     #expect(manager.needsProactiveRefresh(index: 0, source: nil) == nil)
-    #expect(manager.needsProactiveRefresh(index: 0, source: makeSource(expiresAt: 20_000)) == "expired")
+    #expect(manager.needsProactiveRefresh(index: 0, source: makeSource(expiresAt: 20_000)) == .expired)
     #expect(manager.needsProactiveRefresh(index: 0, source: makeSource(expiresAt: 20_001)) == nil)
     #expect(manager.needsProactiveRefresh(index: 0, source: makeSource(expiresAt: .nan)) == nil)
     #expect(manager.needsProactiveRefresh(index: 0, source: makeSource(expiresAt: .infinity)) == nil)
 
-    manager.request(index: 0, reason: "expired", resumeTime: 0, wasPlaying: false)
+    manager.request(index: 0, reason: .expired, resumeTime: 0, wasPlaying: false)
     #expect(manager.needsProactiveRefresh(index: 0, source: makeSource(expiresAt: 1_000)) == nil)
 
     let firstId = requests[0].requestId
@@ -126,7 +126,7 @@ struct TrackSourceManagerTests {
     #expect(resolvedCount == 0)
 
     manager.resetAttemptState()
-    #expect(manager.needsProactiveRefresh(index: 0, source: makeSource(expiresAt: 1_000)) == "expired")
+    #expect(manager.needsProactiveRefresh(index: 0, source: makeSource(expiresAt: 1_000)) == .expired)
   }
 
   @Test("supersedes older request, ignores duplicate resolve, and walks NSUnderlyingErrorKey")
@@ -142,9 +142,9 @@ struct TrackSourceManagerTests {
     )
     manager.hasListener = true
 
-    manager.request(index: 0, reason: "missing", resumeTime: 0, wasPlaying: true)
+    manager.request(index: 0, reason: .missing, resumeTime: 0, wasPlaying: true)
     let firstId = requests[0].requestId
-    manager.request(index: 1, reason: "expired", resumeTime: 12, wasPlaying: false)
+    manager.request(index: 1, reason: .expired, resumeTime: 12, wasPlaying: false)
     let secondId = requests[1].requestId
 
     var fresh = TrackSourcePatch()

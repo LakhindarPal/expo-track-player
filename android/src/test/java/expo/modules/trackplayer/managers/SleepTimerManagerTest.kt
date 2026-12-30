@@ -1,5 +1,7 @@
 package expo.modules.trackplayer.managers
 
+import expo.modules.trackplayer.models.SleepTimerMode
+import expo.modules.trackplayer.models.SleepTimerState
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -12,8 +14,8 @@ class SleepTimerManagerTest {
     fun durationMode_replacesAtomically_pauses_clearsAndTriggers() {
         var nowMs = 1_000L
         var paused = 0
-        val states = mutableListOf<Map<String, Any?>?>()
-        val triggered = mutableListOf<String>()
+        val states = mutableListOf<SleepTimerState?>()
+        val triggered = mutableListOf<SleepTimerMode>()
         var scheduledAction: (() -> Unit)? = null
         var cancelledCount = 0
 
@@ -31,23 +33,17 @@ class SleepTimerManagerTest {
             )
 
         manager.startDuration(10.0)
-        assertEquals(
-            mapOf("mode" to "duration", "endTimestamp" to 11_000.0),
-            states.last(),
-        )
+        assertEquals(SleepTimerState.Duration(11_000.0), states.last())
 
         // Replacing duration cancels previous scheduled runnable
         nowMs = 2_000L
         manager.startDuration(5.0)
         assertEquals(1, cancelledCount)
-        assertEquals(
-            mapOf("mode" to "duration", "endTimestamp" to 7_000.0),
-            states.last(),
-        )
+        assertEquals(SleepTimerState.Duration(7_000.0), states.last())
 
         scheduledAction?.invoke()
         assertEquals(1, paused)
-        assertEquals(listOf("duration"), triggered)
+        assertEquals(listOf(SleepTimerMode.DURATION), triggered)
         assertNull(states.last())
     }
 
@@ -55,8 +51,8 @@ class SleepTimerManagerTest {
     fun tracksMode_togglesPauseAtEnd_decrements_andStopsBeforeAdvance() {
         var paused = 0
         val pauseAtEndHistory = mutableListOf<Boolean>()
-        val states = mutableListOf<Map<String, Any?>?>()
-        val triggered = mutableListOf<String>()
+        val states = mutableListOf<SleepTimerState?>()
+        val triggered = mutableListOf<SleepTimerMode>()
 
         val manager =
             SleepTimerManager(
@@ -68,12 +64,12 @@ class SleepTimerManagerTest {
 
         manager.startTracks(2)
         assertFalse(manager.shouldPauseAtEnd)
-        assertEquals(mapOf("mode" to "tracks", "remainingTracks" to 2), states.last())
+        assertEquals(SleepTimerState.Tracks(2), states.last())
 
         // First completion decrements to 1 and enables pauseAtEndOfMediaItems
         assertFalse(manager.onTrackCompleted(hasNextOrRepeat = true))
         assertTrue(manager.shouldPauseAtEnd)
-        assertEquals(mapOf("mode" to "tracks", "remainingTracks" to 1), states.last())
+        assertEquals(SleepTimerState.Tracks(1), states.last())
         assertTrue(triggered.isEmpty())
 
         // Second completion triggers, disables pauseAtEnd, clears state, pauses
@@ -82,15 +78,15 @@ class SleepTimerManagerTest {
         assertNull(manager.remainingTracks)
         assertNull(states.last())
         assertEquals(1, paused)
-        assertEquals(listOf("tracks"), triggered)
+        assertEquals(listOf(SleepTimerMode.TRACKS), triggered)
         assertEquals(listOf(false, true, false), pauseAtEndHistory)
     }
 
     @Test
     fun lastTrackWithoutRepeat_clearsSilentlyUnlessCounterHitZero() {
         var paused = 0
-        val states = mutableListOf<Map<String, Any?>?>()
-        val triggered = mutableListOf<String>()
+        val states = mutableListOf<SleepTimerState?>()
+        val triggered = mutableListOf<SleepTimerMode>()
 
         val manager =
             SleepTimerManager(
@@ -108,14 +104,14 @@ class SleepTimerManagerTest {
 
         manager.startTracks(1)
         assertTrue(manager.onTrackCompleted(hasNextOrRepeat = false))
-        assertEquals(listOf("tracks"), triggered)
+        assertEquals(listOf(SleepTimerMode.TRACKS), triggered)
         assertEquals(1, paused)
     }
 
     @Test
     fun invalidInputsAndClear_resetCleanlyWithoutTriggering() {
-        val states = mutableListOf<Map<String, Any?>?>()
-        val triggered = mutableListOf<String>()
+        val states = mutableListOf<SleepTimerState?>()
+        val triggered = mutableListOf<SleepTimerMode>()
 
         val manager =
             SleepTimerManager(

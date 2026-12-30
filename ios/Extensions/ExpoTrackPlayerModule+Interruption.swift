@@ -50,7 +50,7 @@ extension ExpoTrackPlayerModule {
 
     guard let playlist = singletonPlaylist, playlist.isPlaying else { return }
     interruptedPlayers.insert("playlist")
-    if audioMixing == "mix" {
+    if audioMixing == .mix {
       playerVolumes["playlist"] = playlist.volume
       playlist.volume *= 0.5
     } else {

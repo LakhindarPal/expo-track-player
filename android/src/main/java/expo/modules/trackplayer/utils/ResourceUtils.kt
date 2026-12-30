@@ -5,7 +5,7 @@ import android.content.Context
 import android.net.Uri
 import java.io.File
 
-object ResourceUtils {
+internal object ResourceUtils {
     fun isRawResource(uri: Uri): Boolean =
         uri.scheme == null ||
             (uri.scheme == "file" && uri.path?.startsWith("/android_res/raw/") == true) ||

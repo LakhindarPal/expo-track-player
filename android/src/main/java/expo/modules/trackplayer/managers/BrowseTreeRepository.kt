@@ -4,7 +4,7 @@ import expo.modules.trackplayer.models.AudioSource
 import expo.modules.trackplayer.models.BrowseNodeRecord
 import java.util.concurrent.CopyOnWriteArrayList
 
-object BrowseTreeRepository {
+internal object BrowseTreeRepository {
     const val ROOT_ID = "root"
 
     private val lock = Any()

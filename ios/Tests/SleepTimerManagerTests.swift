@@ -11,8 +11,8 @@ struct SleepTimerManagerTests {
     var paused = 0
     var cancelledCount = 0
     var scheduledAction: (() -> Void)?
-    var lastState: [String: Any]?
-    var triggered: [String] = []
+    var lastState: SleepTimerState?
+    var triggered: [SleepTimerMode] = []
 
     let manager = SleepTimerManager(
       onPause: { paused += 1 },
@@ -27,17 +27,16 @@ struct SleepTimerManagerTests {
     )
 
     manager.startDuration(10.0)
-    #expect(lastState?["mode"] as? String == "duration")
-    #expect(lastState?["endTimestamp"] as? Double == 11_000.0)
+    #expect(lastState == .duration(endTimestamp: 11_000.0))
 
     nowMs = 2_000.0
     manager.startDuration(5.0)
     #expect(cancelledCount == 1)
-    #expect(lastState?["endTimestamp"] as? Double == 7_000.0)
+    #expect(lastState == .duration(endTimestamp: 7_000.0))
 
     scheduledAction?()
     #expect(paused == 1)
-    #expect(triggered == ["duration"])
+    #expect(triggered == [.duration])
     #expect(lastState == nil)
   }
 
@@ -45,7 +44,7 @@ struct SleepTimerManagerTests {
   func tracksMode() {
     var paused = 0
     var pauseAtEndHistory: [Bool] = []
-    var triggered: [String] = []
+    var triggered: [SleepTimerMode] = []
 
     let manager = SleepTimerManager(
       onPause: { paused += 1 },
@@ -65,14 +64,14 @@ struct SleepTimerManagerTests {
     #expect(!manager.shouldPauseAtEnd)
     #expect(manager.remainingTracks == nil)
     #expect(paused == 1)
-    #expect(triggered == ["tracks"])
+    #expect(triggered == [.tracks])
     #expect(pauseAtEndHistory == [false, true, false])
   }
 
   @Test("last track without repeat clears silently unless counter hit zero")
   func lastTrackWithoutRepeat() {
     var paused = 0
-    var triggered: [String] = []
+    var triggered: [SleepTimerMode] = []
 
     let manager = SleepTimerManager(
       onPause: { paused += 1 },
@@ -89,7 +88,7 @@ struct SleepTimerManagerTests {
 
     manager.startTracks(1)
     #expect(manager.onTrackCompleted(hasNextOrRepeat: false))
-    #expect(triggered == ["tracks"])
+    #expect(triggered == [.tracks])
     #expect(paused == 1)
   }
 }

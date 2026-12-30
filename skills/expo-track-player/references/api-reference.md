@@ -72,8 +72,6 @@ All queue methods below that accept `Track` / `Track[]` automatically resolve lo
 | `clearSleepTimer`  | `() => void`                                                                                          | Cancels the active sleep timer (either mode) without emitting `SleepTimerTriggered`.                                                                                                                                                            |
 | `addEventListener` | `<E extends Event>(event: E, listener: (data: EventPayloadMap[E]) => void) => { remove: () => void }` | Subscribes to a public event. Listener exceptions are caught and logged without breaking other subscribers.                                                                                                                                     |
 
-> Note: `_resetSetupStateForTesting()` exists on `TrackPlayer` for unit tests only; do not call it in app code.
-
 ## Events
 
 ```ts

@@ -1,5 +1,15 @@
 import { ConfigPlugin, withEntitlementsPlist, withInfoPlist } from "expo/config-plugins";
 
+interface SceneConfiguration {
+  UISceneClassName: string;
+  UISceneConfigurationName: string;
+  UISceneDelegateClassName: string;
+}
+
+interface SceneManifest {
+  UISceneConfigurations?: Record<string, SceneConfiguration[]>;
+}
+
 export const withCarPlay: ConfigPlugin = (config) => {
   // 1. Add the CarPlay entitlement
   config = withEntitlementsPlist(config, (config) => {
@@ -13,10 +23,7 @@ export const withCarPlay: ConfigPlugin = (config) => {
       config.modResults.UIApplicationSceneManifest = {};
     }
 
-    const sceneManifest = config.modResults.UIApplicationSceneManifest as Record<
-      string,
-      Record<string, unknown[]>
-    >;
+    const sceneManifest = config.modResults.UIApplicationSceneManifest as SceneManifest;
 
     if (!sceneManifest.UISceneConfigurations) {
       sceneManifest.UISceneConfigurations = {};

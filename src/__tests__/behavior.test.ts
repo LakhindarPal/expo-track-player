@@ -1,4 +1,4 @@
-import { TrackPlayer } from "../ExpoTrackPlayer";
+import { _resetSetupStateForTesting, TrackPlayer } from "../ExpoTrackPlayer";
 import { store } from "../state/store";
 import { Event, PlaybackState, RepeatMode, type Track } from "../types";
 
@@ -206,7 +206,7 @@ describe("Behavioral Matrix (JS to Native Contract)", () => {
   beforeEach(async () => {
     jest.clearAllMocks();
     store.reset();
-    TrackPlayer._resetSetupStateForTesting();
+    _resetSetupStateForTesting();
 
     mockNativeQueue = [];
     mockNativeOrder = [];

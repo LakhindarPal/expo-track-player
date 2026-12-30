@@ -22,6 +22,7 @@ import expo.modules.trackplayer.models.Metadata
 import expo.modules.trackplayer.models.RemoteControlConfig
 import expo.modules.trackplayer.models.SetQueueOptions
 import expo.modules.trackplayer.models.SetupOptions
+import expo.modules.trackplayer.models.TrackPlayerEvent
 import expo.modules.trackplayer.models.TrackSourcePatch
 import expo.modules.trackplayer.player.AudioPlaylist
 import expo.modules.trackplayer.utils.ResourceUtils
@@ -45,34 +46,7 @@ class ExpoTrackPlayerModule : Module() {
     override fun definition() = ModuleDefinition {
         Name("ExpoTrackPlayer")
 
-        Events(
-            "playbackProgress",
-            "playbackStateChanged",
-            "isPlayingChanged",
-            "playbackError",
-            "repeatModeChanged",
-            "shuffleModeChanged",
-            "volumeChanged",
-            "playbackSpeedChanged",
-            "playbackEnded",
-            "queueChanged",
-            "trackChanged",
-            "metadataChanged",
-            "icyMetadataReceived",
-            "sleepTimerChanged",
-            "sleepTimerComplete",
-            "autoplayTrackRequested",
-            "autoplayTrackChanged",
-            "trackSourceRequested",
-            "remotePlay",
-            "remotePause",
-            "remoteNext",
-            "remotePrevious",
-            "remoteSeek",
-            "remoteForward",
-            "remoteBackward",
-            "remoteStop",
-        )
+        Events(*TrackPlayerEvent.ALL_EVENT_NAMES)
 
         OnDestroy {
             val playlist = singletonPlaylist
@@ -99,8 +73,11 @@ class ExpoTrackPlayerModule : Module() {
                             dataSourceFactory = dataSourceFactory,
                             updateInterval = 500.0,
                             options = options,
-                            emitEvent = { event, payload ->
-                                this@ExpoTrackPlayerModule.sendEvent(event, payload ?: emptyMap())
+                            emitEvent = { event ->
+                                this@ExpoTrackPlayerModule.sendEvent(
+                                    event.eventName,
+                                    event.toPayload(),
+                                )
                             },
                         )
 
@@ -253,18 +230,8 @@ class ExpoTrackPlayerModule : Module() {
         Function("updateMetadata") { metadata: Metadata ->
             runOnMain {
                 singletonPlaylist?.updateLockScreenMetadata(metadata)
-                sendEvent(
-                    "metadataChanged",
-                    mapOf(
-                        "metadata" to
-                            mapOf(
-                                "title" to metadata.title,
-                                "artist" to metadata.artist,
-                                "album" to metadata.album,
-                                "artwork" to metadata.artwork,
-                            )
-                    ),
-                )
+                val event = TrackPlayerEvent.MetadataChanged(metadata)
+                sendEvent(event.eventName, event.toPayload())
             }
         }
 

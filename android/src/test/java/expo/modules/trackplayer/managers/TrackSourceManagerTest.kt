@@ -7,7 +7,9 @@ import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DataSpec
 import androidx.media3.datasource.HttpDataSource
 import expo.modules.trackplayer.models.AudioSource
+import expo.modules.trackplayer.models.PlaybackErrorCode
 import expo.modules.trackplayer.models.TrackSourcePatch
+import expo.modules.trackplayer.models.TrackSourceRequestReason
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -74,9 +76,12 @@ class TrackSourceManagerTest {
                 AudioSource(id = "1", uri = "https://example.com/1.mp3", expiresAt = 25_000.0),
             )
         )
-        assertEquals("missing", manager.needsProactiveRefresh(0, AudioSource(id = "1", uri = "")))
         assertEquals(
-            "expired",
+            TrackSourceRequestReason.MISSING,
+            manager.needsProactiveRefresh(0, AudioSource(id = "1", uri = "")),
+        )
+        assertEquals(
+            TrackSourceRequestReason.EXPIRED,
             manager.needsProactiveRefresh(
                 0,
                 AudioSource(id = "1", uri = "https://example.com/1.mp3", expiresAt = 19_000.0),
@@ -109,10 +114,10 @@ class TrackSourceManagerTest {
 
         manager.request(
             index = 0,
-            reason = "error",
+            reason = TrackSourceRequestReason.ERROR,
             resumePositionMs = 12_000L,
             wasPlaying = true,
-            errorCode = "network",
+            errorCode = PlaybackErrorCode.NETWORK,
             errorMessage = "HTTP 403",
         )
         assertEquals(1, waitingCount)
@@ -137,17 +142,32 @@ class TrackSourceManagerTest {
     @Test
     fun resolveNullOrBlank_failsAndCancelDropsPending() {
         val manager = createManager(hasListener = true)
-        manager.request(index = 0, reason = "missing", resumePositionMs = 0L, wasPlaying = true)
+        manager.request(
+            index = 0,
+            reason = TrackSourceRequestReason.MISSING,
+            resumePositionMs = 0L,
+            wasPlaying = true,
+        )
         manager.resolve(requests.last().requestId, null)
         assertEquals(1, failed.size)
 
         manager.resetAttemptState()
-        manager.request(index = 0, reason = "missing", resumePositionMs = 0L, wasPlaying = true)
+        manager.request(
+            index = 0,
+            reason = TrackSourceRequestReason.MISSING,
+            resumePositionMs = 0L,
+            wasPlaying = true,
+        )
         manager.resolve(requests.last().requestId, TrackSourcePatch(uri = "   "))
         assertEquals(2, failed.size)
 
         manager.resetAttemptState()
-        manager.request(index = 0, reason = "expired", resumePositionMs = 0L, wasPlaying = true)
+        manager.request(
+            index = 0,
+            reason = TrackSourceRequestReason.EXPIRED,
+            resumePositionMs = 0L,
+            wasPlaying = true,
+        )
         manager.cancel()
         assertNull(manager.pending)
     }
@@ -157,12 +177,15 @@ class TrackSourceManagerTest {
         val manager = createManager(hasListener = true)
         assertNull(manager.needsProactiveRefresh(0, null))
         assertEquals(
-            "missing",
+            TrackSourceRequestReason.MISSING,
             manager.needsProactiveRefresh(0, AudioSource(id = "1", uri = "   ")),
         )
-        assertEquals("missing", manager.needsProactiveRefresh(0, AudioSource(id = "1", uri = null)))
         assertEquals(
-            "expired",
+            TrackSourceRequestReason.MISSING,
+            manager.needsProactiveRefresh(0, AudioSource(id = "1", uri = null)),
+        )
+        assertEquals(
+            TrackSourceRequestReason.EXPIRED,
             manager.needsProactiveRefresh(
                 0,
                 AudioSource(id = "1", uri = "https://example.com/1.mp3", expiresAt = 20_000.0),
@@ -192,7 +215,12 @@ class TrackSourceManagerTest {
         )
 
         // Proactive loop guard blocks re-request for same index until reset
-        manager.request(index = 0, reason = "expired", resumePositionMs = 0L, wasPlaying = true)
+        manager.request(
+            index = 0,
+            reason = TrackSourceRequestReason.EXPIRED,
+            resumePositionMs = 0L,
+            wasPlaying = true,
+        )
         assertNull(
             manager.needsProactiveRefresh(
                 0,
@@ -201,7 +229,7 @@ class TrackSourceManagerTest {
         )
         manager.resetAttemptState()
         assertEquals(
-            "expired",
+            TrackSourceRequestReason.EXPIRED,
             manager.needsProactiveRefresh(
                 0,
                 AudioSource(id = "1", uri = "https://example.com/1.mp3", expiresAt = 1_000.0),
@@ -236,13 +264,18 @@ class TrackSourceManagerTest {
     @Test
     fun duplicateResolveIgnored_pendingSuperseded_andPatchFieldsPreserved() {
         val manager = createManager(hasListener = true)
-        manager.request(index = 0, reason = "expired", resumePositionMs = 0L, wasPlaying = false)
+        manager.request(
+            index = 0,
+            reason = TrackSourceRequestReason.EXPIRED,
+            resumePositionMs = 0L,
+            wasPlaying = false,
+        )
         val firstId = requests[0].requestId
 
         // New request supersedes the previous pending request
         manager.request(
             index = 1,
-            reason = "missing",
+            reason = TrackSourceRequestReason.MISSING,
             resumePositionMs = 5_000L,
             wasPlaying = false,
         )

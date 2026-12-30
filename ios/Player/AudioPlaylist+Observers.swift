@@ -20,7 +20,7 @@ extension AudioPlaylist: AVPlayerItemMetadataOutputPushDelegate {
     }
 
     guard let currentItem = AudioUtils.createAVPlayerItem(from: source) else {
-      emitError(code: "decoding", message: "Invalid track URI", trackIndex: index)
+      emitError(code: .decoding, message: "Invalid track URI", trackIndex: index)
       return
     }
     playerItemsByIndex[index] = currentItem
@@ -65,13 +65,13 @@ extension AudioPlaylist: AVPlayerItemMetadataOutputPushDelegate {
     queueManager.skipTo(actualIndex: newIndex)
     playerItemsByIndex[newIndex] = item
     autoplayManager.bumpQueueVersion()
-    emitQueueChanged(reason: "autoplay")
+    emitQueueChanged(reason: .autoplay)
 
     if alreadyStaged {
       icyMetadataManager.reset()
       attachMetadataOutput(to: item)
       attachEndObservers(to: item)
-      emitTrackChanged(newIndex, reason: "autoplay")
+      emitTrackChanged(newIndex, reason: .autoplay)
       evaluateAutoplay()
       return
     }
@@ -83,7 +83,7 @@ extension AudioPlaylist: AVPlayerItemMetadataOutputPushDelegate {
     attachMetadataOutput(to: item)
     attachEndObservers(to: item)
     player.playImmediately(atRate: currentRate)
-    emitTrackChanged(newIndex, reason: "autoplay")
+    emitTrackChanged(newIndex, reason: .autoplay)
     pendingAutoplayTransitionIndex = nil
     evaluateAutoplay()
   }
@@ -91,8 +91,8 @@ extension AudioPlaylist: AVPlayerItemMetadataOutputPushDelegate {
   func finishQueueEnded() {
     isEnded = true
     emitIsPlayingIfChanged(false)
-    emitEvent("playbackEnded", ["track": queueManager.currentTrackIndex])
-    emitPlaybackState("ended")
+    emitEvent(.playbackEnded(track: queueManager.currentTrackIndex))
+    emitPlaybackState(.ended)
   }
 
   func observePlayer() {
@@ -113,7 +113,7 @@ extension AudioPlaylist: AVPlayerItemMetadataOutputPushDelegate {
           self.trackSourceManager.resetAttemptState()
           self.queueManager.skipTo(actualIndex: match.key)
           self.icyMetadataManager.reset()
-          let reason = self.pendingAutoplayTransitionIndex == match.key ? "autoplay" : "completed"
+          let reason: TrackChangedReason = self.pendingAutoplayTransitionIndex == match.key ? .autoplay : .completed
           self.pendingAutoplayTransitionIndex = nil
           self.emitTrackChanged(match.key, reason: reason)
           self.ensureNextItemEnqueued()
@@ -131,13 +131,13 @@ extension AudioPlaylist: AVPlayerItemMetadataOutputPushDelegate {
           self.hasError = false
           self.isEnded = false
           self.emitIsPlayingIfChanged(true)
-          self.emitPlaybackState("ready")
+          self.emitPlaybackState(.ready)
           self.evaluateAutoplay()
         case .waitingToPlayAtSpecifiedRate:
-          self.emitPlaybackState("buffering")
+          self.emitPlaybackState(.buffering)
         case .paused:
           self.emitIsPlayingIfChanged(false)
-          let nextState = self.hasError ? "error" : (self.isEnded ? "ended" : (self.player.currentItem != nil ? "ready" : "idle"))
+          let nextState: PlaybackStateValue = self.hasError ? .error : (self.isEnded ? .ended : (self.player.currentItem != nil ? .ready : .idle))
           self.emitPlaybackState(nextState)
         @unknown default:
           break
@@ -217,7 +217,7 @@ extension AudioPlaylist: AVPlayerItemMetadataOutputPushDelegate {
       let shouldResume = isPlaying || player.timeControlStatus == .waitingToPlayAtSpecifiedRate
       trackSourceManager.request(
         index: idx,
-        reason: "error",
+        reason: .error,
         resumeTime: currentTime,
         wasPlaying: shouldResume,
         errorCode: code,
@@ -250,7 +250,7 @@ extension AudioPlaylist: AVPlayerItemMetadataOutputPushDelegate {
       let gen = itemGeneration
       player.seek(to: .zero, toleranceBefore: .zero, toleranceAfter: .zero) { [weak self] _ in
         guard let self, self.itemGeneration == gen else { return }
-        self.emitTrackChanged(self.queueManager.currentTrackIndex, reason: "repeated")
+        self.emitTrackChanged(self.queueManager.currentTrackIndex, reason: .repeated)
         self.player.playImmediately(atRate: self.currentRate)
       }
       return
@@ -259,7 +259,7 @@ extension AudioPlaylist: AVPlayerItemMetadataOutputPushDelegate {
     if queueManager.loopMode == .queue, let firstIdx = queueManager.playbackOrder.first {
       queueManager.skipTo(actualIndex: firstIdx)
       syncPlayer(startingAt: firstIdx, autoplay: true)
-      emitTrackChanged(firstIdx, reason: "completed")
+      emitTrackChanged(firstIdx, reason: .completed)
       return
     }
     finishQueueEnded()
@@ -286,41 +286,39 @@ extension AudioPlaylist: AVPlayerItemMetadataOutputPushDelegate {
       let end = range.start.seconds + range.duration.seconds
       if end.isFinite && end >= 0 { buffered = end }
     }
-    emitEvent("playbackProgress", ["position": currentTime, "bufferedPosition": buffered, "duration": duration])
+    emitEvent(.playbackProgress(position: currentTime, bufferedPosition: buffered, duration: duration))
   }
 
-  func emitPlaybackState(_ state: String, error: String? = nil) {
+  func emitPlaybackState(_ state: PlaybackStateValue, error: String? = nil) {
     if state == lastReportedState && error == nil { return }
     lastReportedState = state
-    var payload: [String: Any] = ["state": state]
-    if let error { payload["error"] = error }
-    emitEvent("playbackStateChanged", payload)
+    emitEvent(.playbackStateChanged(state: state, error: error))
   }
 
   func emitIsPlayingIfChanged(_ playing: Bool) {
     guard playing != lastReportedIsPlaying else { return }
     lastReportedIsPlaying = playing
-    emitEvent("isPlayingChanged", ["isPlaying": playing])
+    emitEvent(.isPlayingChanged(isPlaying: playing))
   }
 
-  func emitError(code: String, message: String, trackIndex: Int) {
+  func emitError(code: PlaybackErrorCode, message: String, trackIndex: Int) {
     hasError = true
     emitIsPlayingIfChanged(false)
-    emitEvent("playbackError", ["code": code, "message": message, "trackIndex": trackIndex])
-    emitPlaybackState("error")
+    emitEvent(.playbackError(code: code, message: message, trackIndex: trackIndex))
+    emitPlaybackState(.error)
   }
 
-  func emitQueueChanged(reason: String) {
-    emitEvent("queueChanged", [
-      "tracks": queueManager.actualQueue.map { $0.toEventDictionary() },
-      "playbackOrder": queueManager.playbackOrder,
-      "currentIndex": queueManager.currentTrackIndex,
-      "reason": reason,
-    ])
+  func emitQueueChanged(reason: QueueChangedReason) {
+    emitEvent(.queueChanged(
+      tracks: queueManager.actualQueue,
+      playbackOrder: queueManager.playbackOrder,
+      currentIndex: queueManager.currentTrackIndex,
+      reason: reason
+    ))
   }
 
-  func emitTrackChanged(_ index: Int, reason: String) {
-    emitEvent("trackChanged", ["track": index, "reason": reason])
+  func emitTrackChanged(_ index: Int, reason: TrackChangedReason) {
+    emitEvent(.trackChanged(track: index, reason: reason))
     guard queueManager.actualQueue.indices.contains(index) else { return }
     let source = queueManager.actualQueue[index]
     #if os(iOS) && canImport(CarPlay)
@@ -335,23 +333,18 @@ extension AudioPlaylist: AVPlayerItemMetadataOutputPushDelegate {
   }
 
   func emitMetadataChanged(_ metadata: Metadata) {
-    var dict: [String: Any] = [:]
-    if let title = metadata.title { dict["title"] = title }
-    if let artist = metadata.artist { dict["artist"] = artist }
-    if let album = metadata.album { dict["album"] = album }
-    if let artwork = metadata.artwork { dict["artwork"] = artwork }
-    emitEvent("metadataChanged", ["metadata": dict])
+    emitEvent(.metadataChanged(metadata: metadata))
   }
 
-  func emitRemoteEvent(_ event: String, payload: [String: Any]?) {
-    emitEvent(event, payload ?? [:])
+  func emitRemoteEvent(_ event: RemotePlayerEvent) {
+    emitEvent(event.asTrackPlayerEvent)
   }
 
-  private static func classifyError(_ error: NSError?) -> String {
-    guard let error else { return "unknown" }
+  private static func classifyError(_ error: NSError?) -> PlaybackErrorCode {
+    guard let error else { return .unknown }
     if error.domain == NSURLErrorDomain {
-      return error.code == NSURLErrorTimedOut ? "timeout" : "network"
+      return error.code == NSURLErrorTimedOut ? .timeout : .network
     }
-    return error.domain == AVFoundationErrorDomain ? "decoding" : "unknown"
+    return error.domain == AVFoundationErrorDomain ? .decoding : .unknown
   }
 }

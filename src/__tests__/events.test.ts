@@ -1,4 +1,4 @@
-import { TrackPlayer } from "../ExpoTrackPlayer";
+import { _resetSetupStateForTesting, TrackPlayer } from "../ExpoTrackPlayer";
 import ExpoTrackPlayerModule from "../ExpoTrackPlayerModule";
 import { store } from "../state/store";
 import { Event, PlaybackState, RepeatMode } from "../types";
@@ -64,7 +64,7 @@ describe("Events & Native Subscriptions Unit Tests", () => {
   beforeEach(async () => {
     jest.clearAllMocks();
     store.reset();
-    TrackPlayer._resetSetupStateForTesting();
+    _resetSetupStateForTesting();
     await TrackPlayer.setup();
   });
 

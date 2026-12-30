@@ -10,6 +10,7 @@ import androidx.media3.exoplayer.source.MediaSource
 import androidx.media3.exoplayer.source.preload.DefaultPreloadManager
 import expo.modules.trackplayer.models.AudioSource
 import expo.modules.trackplayer.models.LoopMode
+import expo.modules.trackplayer.models.TrackPlayerEvent
 import java.util.UUID
 
 /**
@@ -17,10 +18,10 @@ import java.util.UUID
  * [DefaultPreloadManager], and staged gapless promotion at the end of the queue.
  */
 @UnstableApi
-class AutoplayManager(
+internal class AutoplayManager(
     private val preloadManager: DefaultPreloadManager,
     private val createMediaItem: (AudioSource) -> MediaItem?,
-    private val emitEvent: (String, Map<String, Any?>?) -> Unit,
+    private val emitEvent: (TrackPlayerEvent) -> Unit,
     private val onPromoteToQueue:
         (source: AudioSource, mediaItem: MediaItem, alreadyStaged: Boolean) -> Unit,
     private val onEmitBufferingForWait: () -> Unit,
@@ -110,11 +111,10 @@ class AutoplayManager(
         state = State.REQUESTED
 
         emitEvent(
-            "autoplayTrackRequested",
-            mapOf(
-                "requestId" to reqId,
-                "currentIndex" to currentIndex,
-            ),
+            TrackPlayerEvent.AutoplayTrackRequested(
+                requestId = reqId,
+                currentIndex = currentIndex,
+            )
         )
     }
 
@@ -387,7 +387,7 @@ class AutoplayManager(
     private fun emitTrackChanged(source: AudioSource?) {
         if (source == null && !hasEmittedTrack) return
         hasEmittedTrack = source != null
-        emitEvent("autoplayTrackChanged", mapOf("track" to source?.toEventMap()))
+        emitEvent(TrackPlayerEvent.AutoplayTrackChanged(source))
     }
 
     companion object {

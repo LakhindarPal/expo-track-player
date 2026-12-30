@@ -7,11 +7,12 @@ import androidx.media3.session.MediaSession
 import expo.modules.kotlin.AppContext
 import expo.modules.trackplayer.models.Metadata
 import expo.modules.trackplayer.models.RemoteControlConfig
+import expo.modules.trackplayer.models.RemotePlayerEvent
 import expo.modules.trackplayer.service.AudioPlaybackServiceConnection
 import expo.modules.trackplayer.service.ServiceBindingState
 
 @OptIn(UnstableApi::class)
-interface LockScreenPlayable {
+internal interface LockScreenPlayable {
     val player: Player
     val appContext: AppContext?
     var isActiveForLockScreen: Boolean
@@ -37,7 +38,7 @@ interface LockScreenPlayable {
 
     fun previousTrack() = Unit
 
-    fun emitRemoteEvent(event: String, payload: Map<String, Any>? = null) = Unit
+    fun emitRemoteEvent(event: RemotePlayerEvent) = Unit
 
     fun setActiveForLockScreen(
         active: Boolean,

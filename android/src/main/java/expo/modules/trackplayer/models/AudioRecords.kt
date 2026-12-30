@@ -58,11 +58,19 @@ class Metadata(
     @Field val artist: String? = null,
     @Field val album: String? = null,
     @Field val artwork: String? = null,
-) : Record
+) : Record {
+    fun toEventMap(): Map<String, Any?> =
+        mapOf(
+            "title" to title,
+            "artist" to artist,
+            "album" to album,
+            "artwork" to artwork,
+        )
+}
 
 @OptimizedRecord
 class RemoteControlConfig(
-    @Field val capabilities: List<String>? = null,
+    @Field val capabilities: List<RemoteCommandType>? = null,
     @Field val forwardInterval: Double? = null,
     @Field val backwardInterval: Double? = null,
     @Field val isLiveStream: Boolean? = null,
@@ -70,9 +78,9 @@ class RemoteControlConfig(
 
 @OptimizedRecord
 class SetupOptions(
-    @Field val contentType: String = "music",
+    @Field val contentType: AudioContentType = AudioContentType.MUSIC,
     @Field val pauseOnDisconnect: Boolean = true,
-    @Field val audioMixing: String = "exclusive",
+    @Field val audioMixing: AudioMixingMode = AudioMixingMode.EXCLUSIVE,
     @Field val updateMetadataFromIcy: Boolean = false,
 ) : Record
 
@@ -90,7 +98,17 @@ class IcyMetadataRecord(
     @Field val artwork: String? = null,
     @Field val url: String? = null,
     @Field val raw: String? = null,
-) : Record
+) : Record {
+    fun toEventMap(): Map<String, Any?> =
+        mapOf(
+            "title" to title,
+            "artist" to artist,
+            "album" to album,
+            "artwork" to artwork,
+            "url" to url,
+            "raw" to raw,
+        )
+}
 
 @OptimizedRecord
 class BrowseNodeRecord(

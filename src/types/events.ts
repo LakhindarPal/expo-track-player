@@ -5,12 +5,18 @@ import type {
   AudioMetadata,
   BrowseNode,
   ErrorCode,
+  IcyMetadataEvent,
+  MetadataChangedEvent,
   PlaybackState,
   QueueChangedReason,
+  RemoteBackwardEvent,
   RemoteControlConfig,
+  RemoteForwardEvent,
+  RemoteSeekEvent,
   RepeatMode,
   SetQueueOptions,
   SetupOptions,
+  SleepTimerMode,
   Track,
   TrackChangedReason,
   TrackSourcePatch,
@@ -151,7 +157,7 @@ export interface InternalSleepTimerChangedEvent {
 }
 
 export interface InternalSleepTimerCompleteEvent {
-  mode: "duration" | "tracks";
+  mode: SleepTimerMode;
 }
 
 export interface InternalTrackSourceRequestedEvent {
@@ -161,10 +167,52 @@ export interface InternalTrackSourceRequestedEvent {
   error?: InternalPlaybackErrorEvent;
 }
 
-export interface NativeAudioModule extends NativeModule<
-  Record<string, (...args: unknown[]) => void>
-> {
-  addListener<T = unknown>(eventName: string, listener: (event: T) => void): EventSubscription;
+export type InternalRemoteEventName =
+  | typeof INTERNAL_REMOTE_PLAY
+  | typeof INTERNAL_REMOTE_PAUSE
+  | typeof INTERNAL_REMOTE_NEXT
+  | typeof INTERNAL_REMOTE_PREVIOUS
+  | typeof INTERNAL_REMOTE_SEEK
+  | typeof INTERNAL_REMOTE_FORWARD
+  | typeof INTERNAL_REMOTE_BACKWARD
+  | typeof INTERNAL_REMOTE_STOP;
+
+export type InternalEventMap = {
+  [INTERNAL_PROGRESS_UPDATE]: (event: InternalPlaybackProgressEvent) => void;
+  [INTERNAL_STATE_CHANGED]: (event: InternalStateChangeEvent) => void;
+  [INTERNAL_IS_PLAYING_CHANGED]: (event: InternalIsPlayingChangeEvent) => void;
+  [INTERNAL_QUEUE_CHANGED]: (event: InternalQueueChangeEvent) => void;
+  [INTERNAL_TRACK_CHANGED]: (event: InternalTrackChangeEvent) => void;
+  [INTERNAL_PLAYBACK_ENDED]: (event: InternalPlaybackEndedEvent) => void;
+  [INTERNAL_PLAYBACK_ERROR]: (event: InternalPlaybackErrorEvent) => void;
+  [INTERNAL_SHUFFLE_MODE_CHANGED]: (event: InternalShuffleModeChangeEvent) => void;
+  [INTERNAL_REPEAT_MODE_CHANGED]: (event: InternalRepeatModeChangeEvent) => void;
+  [INTERNAL_VOLUME_CHANGED]: (event: InternalVolumeChangeEvent) => void;
+  [INTERNAL_PLAYBACK_SPEED_CHANGED]: (event: InternalPlaybackSpeedChangeEvent) => void;
+  [INTERNAL_METADATA_CHANGED]: (event: MetadataChangedEvent) => void;
+  [INTERNAL_SLEEP_TIMER_CHANGED]: (event: InternalSleepTimerChangedEvent) => void;
+  [INTERNAL_SLEEP_TIMER_COMPLETE]: (event: InternalSleepTimerCompleteEvent) => void;
+  [INTERNAL_ICY_METADATA_RECEIVED]: (event: IcyMetadataEvent) => void;
+  [INTERNAL_AUTOPLAY_TRACK_REQUESTED]: (event: InternalAutoplayTrackRequestedEvent) => void;
+  [INTERNAL_AUTOPLAY_TRACK_CHANGED]: (event: InternalAutoplayTrackChangedEvent) => void;
+  [INTERNAL_TRACK_SOURCE_REQUESTED]: (event: InternalTrackSourceRequestedEvent) => void;
+  [INTERNAL_REMOTE_PLAY]: () => void;
+  [INTERNAL_REMOTE_PAUSE]: () => void;
+  [INTERNAL_REMOTE_NEXT]: () => void;
+  [INTERNAL_REMOTE_PREVIOUS]: () => void;
+  [INTERNAL_REMOTE_SEEK]: (event: RemoteSeekEvent) => void;
+  [INTERNAL_REMOTE_FORWARD]: (event: RemoteForwardEvent) => void;
+  [INTERNAL_REMOTE_BACKWARD]: (event: RemoteBackwardEvent) => void;
+  [INTERNAL_REMOTE_STOP]: () => void;
+};
+
+export type InternalEventName = keyof InternalEventMap;
+
+export interface NativeAudioModule extends NativeModule<InternalEventMap> {
+  addListener<K extends InternalEventName>(
+    eventName: K,
+    listener: InternalEventMap[K],
+  ): EventSubscription;
   removeListeners(count: number): void;
 
   setup(options?: SetupOptions): Promise<void>;

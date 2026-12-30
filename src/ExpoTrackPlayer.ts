@@ -1,23 +1,6 @@
 import type { EventSubscription } from "expo-modules-core";
 
-import type {
-  InternalAutoplayTrackChangedEvent,
-  InternalAutoplayTrackRequestedEvent,
-  InternalIsPlayingChangeEvent,
-  InternalPlaybackEndedEvent,
-  InternalPlaybackErrorEvent,
-  InternalPlaybackProgressEvent,
-  InternalPlaybackSpeedChangeEvent,
-  InternalQueueChangeEvent,
-  InternalRepeatModeChangeEvent,
-  InternalShuffleModeChangeEvent,
-  InternalSleepTimerChangedEvent,
-  InternalSleepTimerCompleteEvent,
-  InternalStateChangeEvent,
-  InternalTrackChangeEvent,
-  InternalTrackSourceRequestedEvent,
-  InternalVolumeChangeEvent,
-} from "./types/events";
+import type { InternalEventMap, InternalEventName, InternalRemoteEventName } from "./types/events";
 import type {
   AudioMetadata,
   AutoplayTrackRequestedEvent,
@@ -43,7 +26,6 @@ import type {
   SleepTimerTriggeredEvent,
   Track,
   TrackChangedEvent,
-  TrackChangedReason,
   TrackSourcePatch,
   TrackSourceRequestedEvent,
   VolumeChangedEvent,
@@ -143,7 +125,14 @@ const eventListeners: { [K in Event]: Set<(data: EventPayloadMap[K]) => void> } 
 
 const VALID_REPEAT_MODES = new Set<string>(Object.values(RepeatMode));
 
-const SIMPLE_REMOTE_EVENTS: [string, Event][] = [
+type VoidPublicEvent =
+  | typeof Event.RemotePlay
+  | typeof Event.RemotePause
+  | typeof Event.RemoteNext
+  | typeof Event.RemotePrevious
+  | typeof Event.RemoteStop;
+
+const SIMPLE_REMOTE_EVENTS: readonly (readonly [InternalRemoteEventName, VoidPublicEvent])[] = [
   [INTERNAL_REMOTE_PLAY, Event.RemotePlay],
   [INTERNAL_REMOTE_PAUSE, Event.RemotePause],
   [INTERNAL_REMOTE_NEXT, Event.RemoteNext],
@@ -215,12 +204,11 @@ function isValidRange(method: string, from: number, to: number): boolean {
 
 function registerInternalListeners(): EventSubscription {
   const subs: EventSubscription[] = [];
-  const on = (event: string, handler: (raw: unknown) => void) => {
+  const on = <K extends InternalEventName>(event: K, handler: InternalEventMap[K]): void => {
     subs.push(ExpoTrackPlayerModule.addListener(event, handler));
   };
 
-  on(INTERNAL_STATE_CHANGED, (raw) => {
-    const event = raw as InternalStateChangeEvent;
+  on(INTERNAL_STATE_CHANGED, (event) => {
     const previousState = store.getPlaybackStateSnapshot();
     store.updatePlaybackState(event.state);
     if (previousState !== event.state) {
@@ -237,16 +225,15 @@ function registerInternalListeners(): EventSubscription {
     }
   });
 
-  on(INTERNAL_IS_PLAYING_CHANGED, (raw) => {
-    const next = Boolean((raw as InternalIsPlayingChangeEvent).isPlaying);
+  on(INTERNAL_IS_PLAYING_CHANGED, (event) => {
+    const next = Boolean(event.isPlaying);
     if (store.getIsPlayingSnapshot() !== next) {
       store.updateIsPlaying(next);
       emit(Event.IsPlayingChanged, { isPlaying: next });
     }
   });
 
-  on(INTERNAL_PLAYBACK_ERROR, (raw) => {
-    const event = raw as InternalPlaybackErrorEvent;
+  on(INTERNAL_PLAYBACK_ERROR, (event) => {
     const index =
       typeof event.trackIndex === "number" ? event.trackIndex : store.getNowPlayingSnapshot();
     emit(Event.PlaybackError, {
@@ -257,16 +244,14 @@ function registerInternalListeners(): EventSubscription {
     });
   });
 
-  on(INTERNAL_PROGRESS_UPDATE, (raw) => {
-    const e = raw as InternalPlaybackProgressEvent;
+  on(INTERNAL_PROGRESS_UPDATE, (e) => {
     store.updateProgress(e.position, e.bufferedPosition, e.duration);
   });
 
-  on(INTERNAL_TRACK_CHANGED, (raw) => {
-    const event = raw as InternalTrackChangeEvent;
+  on(INTERNAL_TRACK_CHANGED, (event) => {
     const previousIndex = store.getNowPlayingSnapshot();
     const queue = store.getQueueSnapshot();
-    const reason = (event.reason as TrackChangedReason) ?? "completed";
+    const reason = event.reason ?? "completed";
     store.updateNowPlaying(event.track, reason !== "moved");
     emit(Event.TrackChanged, {
       previousIndex,
@@ -277,8 +262,7 @@ function registerInternalListeners(): EventSubscription {
     });
   });
 
-  on(INTERNAL_QUEUE_CHANGED, (raw) => {
-    const event = raw as InternalQueueChangeEvent;
+  on(INTERNAL_QUEUE_CHANGED, (event) => {
     store.updateQueue(event.tracks, event.playbackOrder, event.currentIndex);
     emit(Event.QueueChanged, {
       queue: event.tracks,
@@ -287,8 +271,7 @@ function registerInternalListeners(): EventSubscription {
     });
   });
 
-  on(INTERNAL_SHUFFLE_MODE_CHANGED, (raw) => {
-    const e = raw as InternalShuffleModeChangeEvent;
+  on(INTERNAL_SHUFFLE_MODE_CHANGED, (e) => {
     const previousEnabled = store.getShuffleModeSnapshot();
     store.updateShuffleMode(e.isShuffleEnabled);
     store.updatePlaybackOrder(e.playbackOrder);
@@ -297,60 +280,53 @@ function registerInternalListeners(): EventSubscription {
       emit(Event.ShuffleModeChanged, { previousEnabled, currentEnabled });
     }
   });
-  on(INTERNAL_REPEAT_MODE_CHANGED, (raw) => {
+  on(INTERNAL_REPEAT_MODE_CHANGED, (event) => {
     const previousMode = store.getRepeatModeSnapshot();
-    store.updateRepeatMode((raw as InternalRepeatModeChangeEvent).repeatMode);
+    store.updateRepeatMode(event.repeatMode);
     const currentMode = store.getRepeatModeSnapshot();
     if (previousMode !== currentMode) {
       emit(Event.RepeatModeChanged, { previousMode, currentMode });
     }
   });
-  on(INTERNAL_VOLUME_CHANGED, (raw) => {
+  on(INTERNAL_VOLUME_CHANGED, (event) => {
     const previousVolume = store.getVolumeSnapshot();
-    store.updateVolume((raw as InternalVolumeChangeEvent).volume);
+    store.updateVolume(event.volume);
     const currentVolume = store.getVolumeSnapshot();
     if (previousVolume !== currentVolume) {
       emit(Event.VolumeChanged, { previousVolume, currentVolume });
     }
   });
-  on(INTERNAL_PLAYBACK_SPEED_CHANGED, (raw) => {
+  on(INTERNAL_PLAYBACK_SPEED_CHANGED, (event) => {
     const previousSpeed = store.getPlaybackSpeedSnapshot();
-    store.updatePlaybackSpeed((raw as InternalPlaybackSpeedChangeEvent).speed);
+    store.updatePlaybackSpeed(event.speed);
     const currentSpeed = store.getPlaybackSpeedSnapshot();
     if (previousSpeed !== currentSpeed) {
       emit(Event.PlaybackSpeedChanged, { previousSpeed, currentSpeed });
     }
   });
-  on(INTERNAL_METADATA_CHANGED, (raw) => {
-    const evt = raw as MetadataChangedEvent;
+  on(INTERNAL_METADATA_CHANGED, (evt) => {
     store.updateActiveMetadata(evt.metadata);
     emit(Event.MetadataChanged, evt);
   });
-  on(INTERNAL_ICY_METADATA_RECEIVED, (raw) =>
-    emit(Event.IcyMetadataReceived, raw as IcyMetadataEvent),
-  );
-  on(INTERNAL_PLAYBACK_ENDED, (raw) => {
-    const idx = (raw as InternalPlaybackEndedEvent).track;
+  on(INTERNAL_ICY_METADATA_RECEIVED, (event) => emit(Event.IcyMetadataReceived, event));
+  on(INTERNAL_PLAYBACK_ENDED, (event) => {
+    const idx = event.track;
     emit(Event.PlaybackEnded, {
       lastIndex: idx,
       lastTrack: idx >= 0 ? (store.getQueueSnapshot()[idx] ?? null) : null,
     });
   });
-  on(INTERNAL_SLEEP_TIMER_CHANGED, (raw) => {
-    const event = raw as InternalSleepTimerChangedEvent | undefined;
+  on(INTERNAL_SLEEP_TIMER_CHANGED, (event) => {
     store.updateSleepTimer(event?.timer ?? null);
   });
-  on(INTERNAL_SLEEP_TIMER_COMPLETE, (raw) => {
-    const event = raw as InternalSleepTimerCompleteEvent | undefined;
+  on(INTERNAL_SLEEP_TIMER_COMPLETE, (event) => {
     store.updateSleepTimer(null);
     emit(Event.SleepTimerTriggered, { mode: event?.mode ?? "duration" });
   });
-  on(INTERNAL_AUTOPLAY_TRACK_CHANGED, (raw) => {
-    const event = raw as InternalAutoplayTrackChangedEvent;
+  on(INTERNAL_AUTOPLAY_TRACK_CHANGED, (event) => {
     store.updateAutoplayTrack(event.track ?? null);
   });
-  on(INTERNAL_AUTOPLAY_TRACK_REQUESTED, (raw) => {
-    const event = raw as InternalAutoplayTrackRequestedEvent;
+  on(INTERNAL_AUTOPLAY_TRACK_REQUESTED, (event) => {
     const queue = store.getQueueSnapshot();
     let settled = false;
     emit(Event.AutoplayTrackRequested, {
@@ -368,8 +344,7 @@ function registerInternalListeners(): EventSubscription {
       },
     });
   });
-  on(INTERNAL_TRACK_SOURCE_REQUESTED, (raw) => {
-    const event = raw as InternalTrackSourceRequestedEvent;
+  on(INTERNAL_TRACK_SOURCE_REQUESTED, (event) => {
     const queue = store.getQueueSnapshot();
     const track = event.index >= 0 ? queue[event.index] : undefined;
     if (!track) {
@@ -403,11 +378,19 @@ function registerInternalListeners(): EventSubscription {
   });
 
   for (const [internalName, publicEvent] of SIMPLE_REMOTE_EVENTS) {
-    on(internalName, () => emit(publicEvent, undefined as never));
+    if (
+      internalName === INTERNAL_REMOTE_PLAY ||
+      internalName === INTERNAL_REMOTE_PAUSE ||
+      internalName === INTERNAL_REMOTE_NEXT ||
+      internalName === INTERNAL_REMOTE_PREVIOUS ||
+      internalName === INTERNAL_REMOTE_STOP
+    ) {
+      on(internalName, () => emit(publicEvent, undefined));
+    }
   }
-  on(INTERNAL_REMOTE_SEEK, (raw) => emit(Event.RemoteSeek, raw as RemoteSeekEvent));
-  on(INTERNAL_REMOTE_FORWARD, (raw) => emit(Event.RemoteForward, raw as RemoteForwardEvent));
-  on(INTERNAL_REMOTE_BACKWARD, (raw) => emit(Event.RemoteBackward, raw as RemoteBackwardEvent));
+  on(INTERNAL_REMOTE_SEEK, (event) => emit(Event.RemoteSeek, event));
+  on(INTERNAL_REMOTE_FORWARD, (event) => emit(Event.RemoteForward, event));
+  on(INTERNAL_REMOTE_BACKWARD, (event) => emit(Event.RemoteBackward, event));
 
   return { remove: () => subs.forEach((s) => s.remove()) };
 }
@@ -416,14 +399,14 @@ let nativeSubscription: EventSubscription | null = null;
 let isSetup = false;
 let setupPromise: Promise<void> | null = null;
 
-export const TrackPlayer = {
-  _resetSetupStateForTesting(): void {
-    nativeSubscription?.remove();
-    nativeSubscription = null;
-    isSetup = false;
-    setupPromise = null;
-  },
+export function _resetSetupStateForTesting(): void {
+  nativeSubscription?.remove();
+  nativeSubscription = null;
+  isSetup = false;
+  setupPromise = null;
+}
 
+export const TrackPlayer = {
   async setup(options: SetupOptions = {}): Promise<void> {
     if (isSetup) {
       return;
@@ -746,9 +729,10 @@ export const TrackPlayer = {
       return;
     }
 
-    const candidate = target as { duration?: unknown; afterTracks?: unknown };
-    const hasDuration = "duration" in candidate && candidate.duration !== undefined;
-    const hasAfterTracks = "afterTracks" in candidate && candidate.afterTracks !== undefined;
+    const duration = "duration" in target ? target.duration : undefined;
+    const afterTracks = "afterTracks" in target ? target.afterTracks : undefined;
+    const hasDuration = duration !== undefined;
+    const hasAfterTracks = afterTracks !== undefined;
 
     if (hasDuration && hasAfterTracks) {
       console.warn(
@@ -759,24 +743,24 @@ export const TrackPlayer = {
     }
 
     if (hasDuration) {
-      if (!isFiniteNumber(candidate.duration) || candidate.duration <= 0) {
+      if (!isFiniteNumber(duration) || duration <= 0) {
         this.clearSleepTimer();
         return;
       }
       store.updateSleepTimer({
         mode: "duration",
-        endTimestamp: Date.now() + candidate.duration * 1000,
+        endTimestamp: Date.now() + duration * 1000,
       });
-      ExpoTrackPlayerModule.setSleepTimer(candidate.duration);
+      ExpoTrackPlayerModule.setSleepTimer(duration);
       return;
     }
 
     if (hasAfterTracks) {
-      if (!isFiniteNumber(candidate.afterTracks) || Math.floor(candidate.afterTracks) < 1) {
+      if (!isFiniteNumber(afterTracks) || Math.floor(afterTracks) < 1) {
         this.clearSleepTimer();
         return;
       }
-      const count = Math.floor(candidate.afterTracks);
+      const count = Math.floor(afterTracks);
       store.updateSleepTimer({ mode: "tracks", remainingTracks: count });
       ExpoTrackPlayerModule.setSleepTimerTracks(count);
       return;

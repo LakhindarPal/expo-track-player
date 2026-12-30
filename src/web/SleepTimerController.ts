@@ -1,9 +1,10 @@
 import type { InternalSleepTimerState } from "../types/events";
+import type { SleepTimerMode } from "../types/options";
 
 export interface SleepTimerCallbacks {
   onPause(): void;
   onStateChanged(timer: InternalSleepTimerState | null): void;
-  onTriggered(mode: "duration" | "tracks"): void;
+  onTriggered(mode: SleepTimerMode): void;
 }
 
 /**

@@ -12,19 +12,28 @@ struct Metadata: Record {
   @Field var artist: String?
   @Field var album: String?
   @Field var artwork: String?
+
+  func toEventDictionary() -> [String: Any] {
+    var dict: [String: Any] = [:]
+    if let title { dict["title"] = title }
+    if let artist { dict["artist"] = artist }
+    if let album { dict["album"] = album }
+    if let artwork { dict["artwork"] = artwork }
+    return dict
+  }
 }
 
 struct RemoteControlConfig: Record {
-  @Field var capabilities: [String]?
+  @Field var capabilities: [RemoteCommandType]?
   @Field var forwardInterval: Double?
   @Field var backwardInterval: Double?
   @Field var isLiveStream: Bool? = false
 }
 
 struct SetupOptions: Record {
-  @Field var contentType: String = "music"
+  @Field var contentType: AudioContentType = .music
   @Field var pauseOnDisconnect: Bool = true
-  @Field var audioMixing: String = "exclusive"
+  @Field var audioMixing: AudioMixingMode = .exclusive
   @Field var updateMetadataFromIcy: Bool = false
 }
 
@@ -40,6 +49,17 @@ struct IcyMetadataRecord: Record {
   @Field var artwork: String?
   @Field var url: String?
   @Field var raw: String?
+
+  func toEventDictionary() -> [String: Any] {
+    var dict: [String: Any] = [:]
+    if let title { dict["title"] = title }
+    if let artist { dict["artist"] = artist }
+    if let album { dict["album"] = album }
+    if let artwork { dict["artwork"] = artwork }
+    if let url { dict["url"] = url }
+    if let raw { dict["raw"] = raw }
+    return dict
+  }
 }
 
 struct BrowseNodeRecord: Record {

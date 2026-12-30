@@ -1,32 +1,36 @@
 import Foundation
 
 final class SleepTimerManager {
-  enum Mode: String {
-    case duration
-    case tracks
-  }
-
-  private(set) var mode: Mode?
-  private(set) var remainingTracks: Int?
-  private(set) var endTimestampMs: Double?
+  private(set) var state: SleepTimerState?
   private var cancelScheduled: (() -> Void)?
 
+  var remainingTracks: Int? {
+    if case .tracks(let count) = state { return count }
+    return nil
+  }
+
+  var endTimestampMs: Double? {
+    if case .duration(let endTimestamp) = state { return endTimestamp }
+    return nil
+  }
+
   var shouldPauseAtEnd: Bool {
-    mode == .tracks && remainingTracks == 1
+    if case .tracks(let count) = state { return count == 1 }
+    return false
   }
 
   private let onPause: () -> Void
   private let onPauseAtEndChanged: (Bool) -> Void
-  private let onStateChanged: ([String: Any]?) -> Void
-  private let onTriggered: (String) -> Void
+  private let onStateChanged: (SleepTimerState?) -> Void
+  private let onTriggered: (SleepTimerMode) -> Void
   private let clock: () -> Double
   private let schedule: (Double, @escaping () -> Void) -> () -> Void
 
   init(
     onPause: @escaping () -> Void,
     onPauseAtEndChanged: @escaping (Bool) -> Void,
-    onStateChanged: @escaping ([String: Any]?) -> Void,
-    onTriggered: @escaping (String) -> Void,
+    onStateChanged: @escaping (SleepTimerState?) -> Void,
+    onTriggered: @escaping (SleepTimerMode) -> Void,
     clock: @escaping () -> Double = { Date().timeIntervalSince1970 * 1000.0 },
     schedule: @escaping (Double, @escaping () -> Void) -> () -> Void = SleepTimerManager.defaultScheduler
   ) {
@@ -44,23 +48,20 @@ final class SleepTimerManager {
       return
     }
     cancelScheduledOnly()
-    remainingTracks = nil
     onPauseAtEndChanged(false)
 
     let endMs = clock() + durationSeconds * 1000.0
-    mode = .duration
-    endTimestampMs = endMs
-    onStateChanged(["mode": "duration", "endTimestamp": endMs])
+    let nextState = SleepTimerState.duration(endTimestamp: endMs)
+    state = nextState
+    onStateChanged(nextState)
 
     cancelScheduled = schedule(durationSeconds) { [weak self] in
       guard let self else { return }
       self.cancelScheduled = nil
-      self.mode = nil
-      self.endTimestampMs = nil
-      self.remainingTracks = nil
+      self.state = nil
       self.onStateChanged(nil)
       self.onPause()
-      self.onTriggered("duration")
+      self.onTriggered(.duration)
     }
   }
 
@@ -70,52 +71,46 @@ final class SleepTimerManager {
       return
     }
     cancelScheduledOnly()
-    endTimestampMs = nil
-    mode = .tracks
-    remainingTracks = count
+    let nextState = SleepTimerState.tracks(remainingTracks: count)
+    state = nextState
     onPauseAtEndChanged(count == 1)
-    onStateChanged(["mode": "tracks", "remainingTracks": count])
+    onStateChanged(nextState)
   }
 
   /// Decrements the active track counter on natural track completion.
   /// Returns `true` when the timer hit zero and paused playback.
   @discardableResult
   func onTrackCompleted(hasNextOrRepeat: Bool) -> Bool {
-    guard mode == .tracks, let current = remainingTracks else { return false }
+    guard case .tracks(let current) = state else { return false }
     let nextRemaining = current - 1
 
     if nextRemaining <= 0 {
-      mode = nil
-      endTimestampMs = nil
-      remainingTracks = nil
+      state = nil
       onPauseAtEndChanged(false)
       onStateChanged(nil)
       onPause()
-      onTriggered("tracks")
+      onTriggered(.tracks)
       return true
     }
 
     if !hasNextOrRepeat {
-      mode = nil
-      endTimestampMs = nil
-      remainingTracks = nil
+      state = nil
       onPauseAtEndChanged(false)
       onStateChanged(nil)
       return false
     }
 
-    remainingTracks = nextRemaining
+    let nextState = SleepTimerState.tracks(remainingTracks: nextRemaining)
+    state = nextState
     onPauseAtEndChanged(nextRemaining == 1)
-    onStateChanged(["mode": "tracks", "remainingTracks": nextRemaining])
+    onStateChanged(nextState)
     return false
   }
 
   func clear() {
     cancelScheduledOnly()
-    let wasActive = mode != nil
-    mode = nil
-    endTimestampMs = nil
-    remainingTracks = nil
+    let wasActive = state != nil
+    state = nil
     onPauseAtEndChanged(false)
     if wasActive {
       onStateChanged(nil)

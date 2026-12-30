@@ -14,10 +14,14 @@ export interface Track {
   extras?: Record<string, unknown>;
 }
 
+export type AudioContentType = "music" | "speech";
+export type AudioMixingMode = "exclusive" | "mix";
+export type SleepTimerMode = "duration" | "tracks";
+
 export interface SetupOptions {
-  contentType?: "music" | "speech";
+  contentType?: AudioContentType;
   pauseOnDisconnect?: boolean;
-  audioMixing?: "exclusive" | "mix";
+  audioMixing?: AudioMixingMode;
   updateMetadataFromIcy?: boolean;
 }
 
@@ -227,7 +231,7 @@ export type SleepTimerState =
   | { mode: "tracks"; remainingTracks: number };
 
 export interface SleepTimerTriggeredEvent {
-  mode: "duration" | "tracks";
+  mode: SleepTimerMode;
 }
 
 export type TrackSourceRequestedReason = "missing" | "expired" | "error";

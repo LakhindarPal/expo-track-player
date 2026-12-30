@@ -2,7 +2,7 @@ import { useSyncExternalStore, useMemo } from "react";
 
 import { store } from "../state/store";
 
-export function usePlaybackOrder() {
+export function usePlaybackOrder(): number[] {
   const playbackOrder = useSyncExternalStore(
     store.subscribe,
     store.getPlaybackOrderSnapshot,

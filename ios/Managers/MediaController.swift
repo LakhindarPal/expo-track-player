@@ -20,7 +20,7 @@ protocol LockScreenPlayable: AnyObject {
   func stop()
   func nextTrack()
   func previousTrack()
-  func emitRemoteEvent(_ event: String, payload: [String: Any]?)
+  func emitRemoteEvent(_ event: RemotePlayerEvent)
 }
 
 extension LockScreenPlayable {
@@ -29,7 +29,7 @@ extension LockScreenPlayable {
   func stop() { pause() }
   func nextTrack() {}
   func previousTrack() {}
-  func emitRemoteEvent(_ event: String, payload: [String: Any]?) {}
+  func emitRemoteEvent(_ event: RemotePlayerEvent) {}
 }
 
 class MediaController {
@@ -282,14 +282,14 @@ class MediaController {
 
     remoteCommandCenter.playCommand.addTarget { [weak self] _ in
       guard let playable = self?.activePlayable else { return .commandFailed }
-      playable.emitRemoteEvent("remotePlay", payload: nil)
+      playable.emitRemoteEvent(.play)
       playable.play(at: playable.currentRate > 0 ? playable.currentRate : 1.0)
       return .success
     }
 
     remoteCommandCenter.pauseCommand.addTarget { [weak self] _ in
       guard let playable = self?.activePlayable else { return .commandFailed }
-      playable.emitRemoteEvent("remotePause", payload: nil)
+      playable.emitRemoteEvent(.pause)
       playable.pause()
       return .success
     }
@@ -297,10 +297,10 @@ class MediaController {
     remoteCommandCenter.togglePlayPauseCommand.addTarget { [weak self] _ in
       guard let playable = self?.activePlayable else { return .commandFailed }
       if playable.isPlaying {
-        playable.emitRemoteEvent("remotePause", payload: nil)
+        playable.emitRemoteEvent(.pause)
         playable.pause()
       } else {
-        playable.emitRemoteEvent("remotePlay", payload: nil)
+        playable.emitRemoteEvent(.play)
         playable.play(at: playable.currentRate > 0 ? playable.currentRate : 1.0)
       }
       return .success
@@ -308,7 +308,7 @@ class MediaController {
 
     remoteCommandCenter.stopCommand.addTarget { [weak self] _ in
       guard let playable = self?.activePlayable else { return .commandFailed }
-      playable.emitRemoteEvent("remoteStop", payload: nil)
+      playable.emitRemoteEvent(.stop)
       playable.stop()
       return .success
     }
@@ -318,8 +318,9 @@ class MediaController {
             let positionEvent = event as? MPChangePlaybackPositionCommandEvent else {
         return .commandFailed
       }
-      let seekTime = CMTime(seconds: max(0, positionEvent.positionTime), preferredTimescale: 1000)
-      playable.emitRemoteEvent("remoteSeek", payload: ["position": max(0, positionEvent.positionTime)])
+      let pos = max(0, positionEvent.positionTime)
+      let seekTime = CMTime(seconds: pos, preferredTimescale: 1000)
+      playable.emitRemoteEvent(.seek(position: pos))
       playable.lockScreenPlayer.seek(to: seekTime, toleranceBefore: .zero, toleranceAfter: .zero)
       return .success
     }
@@ -331,7 +332,7 @@ class MediaController {
       }
       let currentTime = playable.lockScreenPlayer.currentTime()
       let seekTime = currentTime + CMTime(seconds: skipEvent.interval, preferredTimescale: 1000)
-      playable.emitRemoteEvent("remoteForward", payload: ["interval": skipEvent.interval])
+      playable.emitRemoteEvent(.forward(interval: skipEvent.interval))
       playable.lockScreenPlayer.seek(to: seekTime, toleranceBefore: .zero, toleranceAfter: .zero)
       return .success
     }
@@ -344,7 +345,7 @@ class MediaController {
       let currentTime = playable.lockScreenPlayer.currentTime()
       let targetSeconds = max(0, currentTime.seconds - skipEvent.interval)
       let seekTime = CMTime(seconds: targetSeconds, preferredTimescale: 1000)
-      playable.emitRemoteEvent("remoteBackward", payload: ["interval": skipEvent.interval])
+      playable.emitRemoteEvent(.backward(interval: skipEvent.interval))
       playable.lockScreenPlayer.seek(to: seekTime, toleranceBefore: .zero, toleranceAfter: .zero)
       return .success
     }
@@ -353,7 +354,7 @@ class MediaController {
       guard let playable = self?.activePlayable, playable.supportsNextTrack else {
         return .commandFailed
       }
-      playable.emitRemoteEvent("remoteNext", payload: nil)
+      playable.emitRemoteEvent(.next)
       playable.nextTrack()
       return .success
     }
@@ -362,7 +363,7 @@ class MediaController {
       guard let playable = self?.activePlayable, playable.supportsPreviousTrack else {
         return .commandFailed
       }
-      playable.emitRemoteEvent("remotePrevious", payload: nil)
+      playable.emitRemoteEvent(.previous)
       playable.previousTrack()
       return .success
     }
@@ -370,13 +371,13 @@ class MediaController {
 
   private func applyRemoteCommandStates(options: RemoteControlConfig?) {
     let caps = options?.capabilities ?? []
-    let hasPlayPause = caps.isEmpty || caps.contains("play-pause")
-    let hasSeek = caps.contains("seek")
-    let hasStop = caps.contains("stop")
-    let hasNext = caps.contains("next") && (activePlayable?.supportsNextTrack ?? false)
-    let hasPrev = caps.contains("previous") && (activePlayable?.supportsPreviousTrack ?? false)
-    let hasForward = caps.contains("jump-forward")
-    let hasBackward = caps.contains("jump-backward")
+    let hasPlayPause = caps.isEmpty || caps.contains(.playPause)
+    let hasSeek = caps.contains(.seek)
+    let hasStop = caps.contains(.stop)
+    let hasNext = caps.contains(.next) && (activePlayable?.supportsNextTrack ?? false)
+    let hasPrev = caps.contains(.previous) && (activePlayable?.supportsPreviousTrack ?? false)
+    let hasForward = caps.contains(.jumpForward)
+    let hasBackward = caps.contains(.jumpBackward)
 
     remoteCommandCenter.playCommand.isEnabled = hasPlayPause
     remoteCommandCenter.pauseCommand.isEnabled = hasPlayPause

@@ -20,7 +20,7 @@ import expo.modules.trackplayer.managers.BrowseTreeRepository
 import expo.modules.trackplayer.models.BrowseNodeRecord
 
 @OptIn(UnstableApi::class)
-class AudioMediaSessionCallback(private val service: TrackPlayerService) :
+internal class AudioMediaSessionCallback(private val service: TrackPlayerService) :
     MediaLibraryService.MediaLibrarySession.Callback {
 
     private fun BrowseNodeRecord.toMediaItem(): MediaItem {

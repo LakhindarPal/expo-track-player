@@ -7,6 +7,7 @@ import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.preload.DefaultPreloadManager
 import expo.modules.trackplayer.models.AudioSource
 import expo.modules.trackplayer.models.LoopMode
+import expo.modules.trackplayer.models.TrackPlayerEvent
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -26,7 +27,7 @@ class AutoplayManagerTest {
     private lateinit var player: ExoPlayer
     private lateinit var mockMediaItem: MediaItem
 
-    private val emittedEvents = mutableListOf<Pair<String, Map<String, Any?>?>>()
+    private val emittedEvents = mutableListOf<TrackPlayerEvent>()
     private val promoted = mutableListOf<Triple<AudioSource, MediaItem, Boolean>>()
     private var bufferingWaitCount = 0
     private var waitEndedWithoutTrackCount = 0
@@ -53,7 +54,7 @@ class AutoplayManagerTest {
             AutoplayManager(
                 preloadManager = preloadManager,
                 createMediaItem = { source -> createMediaItemOverride(source) },
-                emitEvent = { name, payload -> emittedEvents.add(name to payload) },
+                emitEvent = { event -> emittedEvents.add(event) },
                 onPromoteToQueue = { source, item, staged ->
                     promoted.add(Triple(source, item, staged))
                 },
@@ -72,9 +73,8 @@ class AutoplayManagerTest {
             isLastInPlaybackOrder = true,
             loopMode = LoopMode.AUTOPLAY,
         )
-        val event = emittedEvents.last()
-        assertEquals("autoplayTrackRequested", event.first)
-        return event.second?.get("requestId") as String
+        val event = emittedEvents.last() as TrackPlayerEvent.AutoplayTrackRequested
+        return event.requestId
     }
 
     @Test
@@ -290,7 +290,7 @@ class AutoplayManagerTest {
 
     @Test
     fun emitsAutoplayTrackChanged_onPreloadAndClear_withoutStagedOrWaitingNoise() {
-        fun trackEvents() = emittedEvents.filter { it.first == "autoplayTrackChanged" }
+        fun trackEvents() = emittedEvents.filterIsInstance<TrackPlayerEvent.AutoplayTrackChanged>()
 
         // Cancel when inactive emits nothing
         manager.cancel(player)
@@ -309,7 +309,7 @@ class AutoplayManagerTest {
         val rec = track("rec")
         manager.setAutoplayTrack(req2, rec, player)
         assertEquals(1, trackEvents().size)
-        assertEquals("rec", (trackEvents()[0].second?.get("track") as? Map<*, *>)?.get("id"))
+        assertEquals("rec", trackEvents()[0].track?.id)
 
         manager.onProgress(9_000L, 10_000L, true, player)
         manager.onProgress(5_000L, 10_000L, true, player)
@@ -317,7 +317,7 @@ class AutoplayManagerTest {
 
         manager.cancel(player)
         assertEquals(2, trackEvents().size)
-        assertNull(trackEvents()[1].second?.get("track"))
+        assertNull(trackEvents()[1].track)
 
         // Waiting-for-next immediate promotion must not flash the track
         manager.bumpQueueVersion()
@@ -333,7 +333,7 @@ class AutoplayManagerTest {
         manager.onProgress(9_000L, 10_000L, true, player)
         manager.onStagedItemTransitioned()
         assertEquals(4, trackEvents().size)
-        assertEquals("staged-rec", (trackEvents()[2].second?.get("track") as? Map<*, *>)?.get("id"))
-        assertNull(trackEvents()[3].second?.get("track"))
+        assertEquals("staged-rec", trackEvents()[2].track?.id)
+        assertNull(trackEvents()[3].track)
     }
 }

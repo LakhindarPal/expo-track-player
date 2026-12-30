@@ -19,13 +19,22 @@ import expo.modules.trackplayer.managers.AutoplayManager
 import expo.modules.trackplayer.managers.IcyMetadataManager
 import expo.modules.trackplayer.managers.SleepTimerManager
 import expo.modules.trackplayer.managers.TrackSourceManager
+import expo.modules.trackplayer.models.AudioContentType
+import expo.modules.trackplayer.models.AudioMixingMode
 import expo.modules.trackplayer.models.AudioSource
 import expo.modules.trackplayer.models.LoopMode
 import expo.modules.trackplayer.models.Metadata
+import expo.modules.trackplayer.models.PlaybackErrorCode
+import expo.modules.trackplayer.models.PlaybackStateValue
+import expo.modules.trackplayer.models.QueueChangedReason
 import expo.modules.trackplayer.models.RemoteControlConfig
+import expo.modules.trackplayer.models.RemotePlayerEvent
 import expo.modules.trackplayer.models.SetQueueOptions
 import expo.modules.trackplayer.models.SetupOptions
+import expo.modules.trackplayer.models.TrackChangedReason
+import expo.modules.trackplayer.models.TrackPlayerEvent
 import expo.modules.trackplayer.models.TrackSourcePatch
+import expo.modules.trackplayer.models.TrackSourceRequestReason
 import expo.modules.trackplayer.service.AudioPlaybackServiceConnection
 import expo.modules.trackplayer.utils.StreamMetadataExtractor
 import expo.modules.trackplayer.utils.TrackMediaSourceFactory
@@ -41,13 +50,13 @@ private enum class PlayerMutation {
 }
 
 @UnstableApi
-class AudioPlaylist(
+internal class AudioPlaylist(
     context: Context,
     override val appContext: AppContext,
     dataSourceFactory: DataSource.Factory,
     updateInterval: Double = 500.0,
     options: SetupOptions? = null,
-    private val emitEvent: (String, Map<String, Any?>?) -> Unit,
+    private val emitEvent: (TrackPlayerEvent) -> Unit,
 ) : LockScreenPlayable {
 
     private val mediaSourceFactory = TrackMediaSourceFactory(context, dataSourceFactory)
@@ -76,11 +85,12 @@ class AudioPlaylist(
                         AudioAttributes.Builder()
                             .setUsage(C.USAGE_MEDIA)
                             .setContentType(
-                                if (options?.contentType == "speech") C.AUDIO_CONTENT_TYPE_SPEECH
+                                if (options?.contentType == AudioContentType.SPEECH)
+                                    C.AUDIO_CONTENT_TYPE_SPEECH
                                 else C.AUDIO_CONTENT_TYPE_MUSIC
                             )
                             .build(),
-                        options?.audioMixing != "mix",
+                        options?.audioMixing != AudioMixingMode.MIX,
                     )
                     .setHandleAudioBecomingNoisy(options?.pauseOnDisconnect ?: true)
             )
@@ -105,8 +115,8 @@ class AudioPlaylist(
         SleepTimerManager(
             onPause = { player.pause() },
             onPauseAtEndChanged = { shouldPause -> player.pauseAtEndOfMediaItems = shouldPause },
-            onStateChanged = { timer -> emitEvent("sleepTimerChanged", mapOf("timer" to timer)) },
-            onTriggered = { mode -> emitEvent("sleepTimerComplete", mapOf("mode" to mode)) },
+            onStateChanged = { timer -> emitEvent(TrackPlayerEvent.SleepTimerChanged(timer)) },
+            onTriggered = { mode -> emitEvent(TrackPlayerEvent.SleepTimerComplete(mode)) },
         )
 
     override var isActiveForLockScreen = false
@@ -149,11 +159,10 @@ class AudioPlaylist(
             },
             onShuffleChanged = { enabled ->
                 emitEvent(
-                    "shuffleModeChanged",
-                    mapOf(
-                        "isShuffleEnabled" to enabled,
-                        "playbackOrder" to getPlaybackOrderSnapshot(),
-                    ),
+                    TrackPlayerEvent.ShuffleModeChanged(
+                        isShuffleEnabled = enabled,
+                        playbackOrder = getPlaybackOrderSnapshot(),
+                    )
                 )
             },
             isSourceRequestPending = { trackSourceManager.pending != null },
@@ -170,7 +179,7 @@ class AudioPlaylist(
                 ) {
                     trackSourceManager.request(
                         index = idx,
-                        reason = "error",
+                        reason = TrackSourceRequestReason.ERROR,
                         resumePositionMs = player.currentPosition.coerceAtLeast(0L),
                         wasPlaying = player.playWhenReady,
                         errorCode = code,
@@ -186,27 +195,19 @@ class AudioPlaylist(
     private val trackSourceManager: TrackSourceManager =
         TrackSourceManager(
             onRequest = { req ->
-                val payload =
-                    buildMap<String, Any?> {
-                        put("requestId", req.requestId)
-                        put("index", req.index)
-                        put("reason", req.reason)
-                        if (req.errorCode != null || req.errorMessage != null) {
-                            put(
-                                "error",
-                                mapOf(
-                                    "code" to (req.errorCode ?: "unknown"),
-                                    "message" to (req.errorMessage ?: "Playback error"),
-                                    "trackIndex" to req.index,
-                                ),
-                            )
-                        }
-                    }
-                emitEvent("trackSourceRequested", payload)
+                emitEvent(
+                    TrackPlayerEvent.TrackSourceRequested(
+                        requestId = req.requestId,
+                        index = req.index,
+                        reason = req.reason,
+                        errorCode = req.errorCode,
+                        errorMessage = req.errorMessage,
+                    )
+                )
             },
             onWaiting = {
-                reporter.lastReportedState = "buffering"
-                emitEvent("playbackStateChanged", mapOf("state" to "buffering"))
+                reporter.lastReportedState = PlaybackStateValue.BUFFERING
+                emitEvent(TrackPlayerEvent.PlaybackStateChanged(PlaybackStateValue.BUFFERING))
             },
             onResolved = { req, patch ->
                 val existing = logicalSources.getOrNull(req.index) ?: return@TrackSourceManager
@@ -231,7 +232,10 @@ class AudioPlaylist(
                 withQueueMutation(suppressTransition = true) {
                     logicalSources[req.index] = merged
                     player.replaceMediaItems(req.index, req.index + 1, listOf(newItem))
-                    emitQueueChanged("replace", currentIndexOverride = currentTrackIndex)
+                    emitQueueChanged(
+                        QueueChangedReason.REPLACE,
+                        currentIndexOverride = currentTrackIndex,
+                    )
                     if (req.index == currentTrackIndex) {
                         if (req.resumePositionMs > 0L) {
                             player.seekTo(req.index, req.resumePositionMs)
@@ -246,10 +250,10 @@ class AudioPlaylist(
                 }
             },
             onFailed = { req ->
-                val code = req.errorCode ?: "network"
+                val code = req.errorCode ?: PlaybackErrorCode.NETWORK
                 val message =
                     req.errorMessage
-                        ?: if (req.reason == "missing") {
+                        ?: if (req.reason == TrackSourceRequestReason.MISSING) {
                             "Track source URI is missing"
                         } else {
                             "Track source URL expired and refresh failed"
@@ -266,25 +270,25 @@ class AudioPlaylist(
             onPromoteToQueue = { source, _, alreadyStaged ->
                 logicalSources.add(source)
                 autoplayManager.bumpQueueVersion()
-                emitQueueChanged("autoplay")
+                emitQueueChanged(QueueChangedReason.AUTOPLAY)
                 if (alreadyStaged) {
                     val newIndex = logicalSources.lastIndex
                     previousMediaItemIndex = newIndex
                     previousMediaItemId = source.id ?: source.uri
-                    emitTrackChanged(newIndex, "autoplay")
+                    emitTrackChanged(newIndex, TrackChangedReason.AUTOPLAY)
                     evaluateAutoplay()
                 } else {
                     pendingAutoplayTransitionIndex = logicalSources.lastIndex
                 }
             },
             onEmitBufferingForWait = {
-                emitEvent("playbackStateChanged", mapOf("state" to "buffering"))
+                emitEvent(TrackPlayerEvent.PlaybackStateChanged(PlaybackStateValue.BUFFERING))
             },
             onWaitEndedWithoutTrack = {
                 playbackSessionActive = false
                 reporter.emitIsPlayingIfChanged(false)
-                emitEvent("playbackEnded", mapOf("track" to currentTrackIndex))
-                emitEvent("playbackStateChanged", mapOf("state" to "ended"))
+                emitEvent(TrackPlayerEvent.PlaybackEnded(currentTrackIndex))
+                emitEvent(TrackPlayerEvent.PlaybackStateChanged(PlaybackStateValue.ENDED))
             },
         )
 
@@ -292,17 +296,7 @@ class AudioPlaylist(
         IcyMetadataManager().apply {
             updateMetadataFromIcy = options?.updateMetadataFromIcy ?: false
             setListener { record, merged ->
-                emitEvent(
-                    "icyMetadataReceived",
-                    mapOf(
-                        "title" to record.title,
-                        "artist" to record.artist,
-                        "album" to record.album,
-                        "artwork" to record.artwork,
-                        "url" to record.url,
-                        "raw" to record.raw,
-                    ),
-                )
+                emitEvent(TrackPlayerEvent.IcyMetadataReceived(record))
                 if (merged != null) {
                     metadata = merged
                     if (isActiveForLockScreen) {
@@ -323,8 +317,8 @@ class AudioPlaylist(
         createMediaItemForSource = creator
     }
 
-    override fun emitRemoteEvent(event: String, payload: Map<String, Any>?) {
-        emitEvent(event, payload)
+    override fun emitRemoteEvent(event: RemotePlayerEvent) {
+        emitEvent(event.asTrackPlayerEvent)
     }
 
     fun play() {
@@ -362,9 +356,9 @@ class AudioPlaylist(
     override fun stop() {
         clear()
         player.stop()
-        reporter.lastReportedState = "idle"
+        reporter.lastReportedState = PlaybackStateValue.IDLE
         reporter.emitIsPlayingIfChanged(false)
-        emitEvent("playbackStateChanged", mapOf("state" to "idle"))
+        emitEvent(TrackPlayerEvent.PlaybackStateChanged(PlaybackStateValue.IDLE))
     }
 
     fun next() {
@@ -426,7 +420,7 @@ class AudioPlaylist(
                     LoopMode.NONE,
                     LoopMode.AUTOPLAY -> Player.REPEAT_MODE_OFF
                 }
-            emitEvent("repeatModeChanged", mapOf("repeatMode" to value.value))
+            emitEvent(TrackPlayerEvent.RepeatModeChanged(value))
             if (value == LoopMode.AUTOPLAY && previous != LoopMode.AUTOPLAY) evaluateAutoplay()
         }
 
@@ -448,8 +442,10 @@ class AudioPlaylist(
             player.shuffleModeEnabled = enabled
             autoplayManager.bumpQueueVersion()
             emitEvent(
-                "shuffleModeChanged",
-                mapOf("isShuffleEnabled" to enabled, "playbackOrder" to getPlaybackOrderSnapshot()),
+                TrackPlayerEvent.ShuffleModeChanged(
+                    isShuffleEnabled = enabled,
+                    playbackOrder = getPlaybackOrderSnapshot(),
+                )
             )
             evaluateAutoplay()
         }
@@ -473,18 +469,25 @@ class AudioPlaylist(
             player.setShuffleOrder(ShuffleOrder.DefaultShuffleOrder(newOrder, Random().nextLong()))
             player.shuffleModeEnabled = true
             autoplayManager.bumpQueueVersion()
-            emitQueueChanged("reshuffle")
+            emitQueueChanged(QueueChangedReason.RESHUFFLE)
             emitEvent(
-                "shuffleModeChanged",
-                mapOf("isShuffleEnabled" to true, "playbackOrder" to getPlaybackOrderSnapshot()),
+                TrackPlayerEvent.ShuffleModeChanged(
+                    isShuffleEnabled = true,
+                    playbackOrder = getPlaybackOrderSnapshot(),
+                )
             )
             evaluateAutoplay()
         }
     }
 
-    fun addTracks(sources: List<AudioSource>) = insertTracks(logicalSources.size, sources, "add")
+    fun addTracks(sources: List<AudioSource>) =
+        insertTracks(logicalSources.size, sources, QueueChangedReason.ADD)
 
-    fun insertTracks(index: Int, sources: List<AudioSource>, reason: String = "insert") {
+    fun insertTracks(
+        index: Int,
+        sources: List<AudioSource>,
+        reason: QueueChangedReason = QueueChangedReason.INSERT,
+    ) {
         if (sources.isEmpty()) return
         withQueueMutation(suppressTransition = true) {
             autoplayManager.cancel(player)
@@ -509,10 +512,10 @@ class AudioPlaylist(
             if (wasEmpty) {
                 previousMediaItemIndex = 0
                 previousMediaItemId = logicalSources[0].id ?: logicalSources[0].uri
-                emitTrackChanged(0, "skipped-to")
+                emitTrackChanged(0, TrackChangedReason.SKIPPED_TO)
                 evaluateAutoplay()
             } else {
-                syncActiveTrackAfterMutation("moved")
+                syncActiveTrackAfterMutation(TrackChangedReason.MOVED)
             }
         }
     }
@@ -529,8 +532,8 @@ class AudioPlaylist(
             }
             player.removeMediaItems(fromIndex, safeTo)
             autoplayManager.bumpQueueVersion()
-            emitQueueChanged("remove")
-            syncActiveTrackAfterMutation("removed")
+            emitQueueChanged(QueueChangedReason.REMOVE)
+            syncActiveTrackAfterMutation(TrackChangedReason.REMOVED)
         }
     }
 
@@ -554,12 +557,15 @@ class AudioPlaylist(
                 player.prepare()
             }
             autoplayManager.bumpQueueVersion()
-            emitQueueChanged("replace")
-            syncActiveTrackAfterMutation("replaced", forceEmit = replacedCurrent)
+            emitQueueChanged(QueueChangedReason.REPLACE)
+            syncActiveTrackAfterMutation(TrackChangedReason.REPLACED, forceEmit = replacedCurrent)
         }
     }
 
-    private fun syncActiveTrackAfterMutation(reason: String, forceEmit: Boolean = false) {
+    private fun syncActiveTrackAfterMutation(
+        reason: TrackChangedReason,
+        forceEmit: Boolean = false,
+    ) {
         if (logicalSources.isEmpty()) {
             sleepTimerManager.clear()
             reporter.clearErrorState()
@@ -603,8 +609,8 @@ class AudioPlaylist(
             logicalSources.add(target, logicalSources.removeAt(fromIndex))
             player.moveMediaItem(fromIndex, target)
             autoplayManager.bumpQueueVersion()
-            emitQueueChanged("move")
-            syncActiveTrackAfterMutation("moved")
+            emitQueueChanged(QueueChangedReason.MOVE)
+            syncActiveTrackAfterMutation(TrackChangedReason.MOVED)
         }
     }
 
@@ -618,8 +624,9 @@ class AudioPlaylist(
             val items = sources.mapNotNull { createMediaItemForSource?.invoke(it) }
             val validSources = items.mapNotNull { it.localConfiguration?.tag as? AudioSource }
             val reason =
-                if (validSources.isEmpty()) "clear"
-                else if (logicalSources.isEmpty()) "add" else "replace"
+                if (validSources.isEmpty()) QueueChangedReason.CLEAR
+                else if (logicalSources.isEmpty()) QueueChangedReason.ADD
+                else QueueChangedReason.REPLACE
             logicalSources.clear()
             logicalSources.addAll(validSources)
             // Flush any previously preloaded periods and audio renderer buffers before installing
@@ -652,7 +659,7 @@ class AudioPlaylist(
                 previousMediaItemIndex = startIndex
                 previousMediaItemId = validSources[startIndex].id ?: validSources[startIndex].uri
                 emitQueueChanged(reason, currentIndexOverride = startIndex)
-                emitTrackChanged(startIndex, "skipped-to")
+                emitTrackChanged(startIndex, TrackChangedReason.SKIPPED_TO)
                 if (
                     requestProactiveRefreshIfNeeded(
                         index = startIndex,
@@ -669,7 +676,7 @@ class AudioPlaylist(
                 clearSleepTimer()
                 player.playWhenReady = false
                 resetActiveTrack()
-                emitQueueChanged("clear", currentIndexOverride = -1)
+                emitQueueChanged(QueueChangedReason.CLEAR, currentIndexOverride = -1)
             }
         }
     }
@@ -686,7 +693,7 @@ class AudioPlaylist(
             resetActiveTrack()
             playbackSessionActive = false
             autoplayManager.bumpQueueVersion()
-            emitQueueChanged("clear")
+            emitQueueChanged(QueueChangedReason.CLEAR)
         }
     }
 
@@ -762,29 +769,32 @@ class AudioPlaylist(
                 ?: mediaItem?.localConfiguration?.uri?.toString()
         if (currentIndex != previousMediaItemIndex || currentId != previousMediaItemId) {
             icyMetadataManager.reset()
-            val reasonStr =
+            val reason =
                 when {
                     pendingAutoplayTransitionIndex != C.INDEX_UNSET &&
                         currentIndex == pendingAutoplayTransitionIndex -> {
                         pendingAutoplayTransitionIndex = C.INDEX_UNSET
-                        "autoplay"
+                        TrackChangedReason.AUTOPLAY
                     }
-                    reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO -> "completed"
-                    reason == Player.MEDIA_ITEM_TRANSITION_REASON_REPEAT -> "repeated"
+                    reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO ->
+                        TrackChangedReason.COMPLETED
+                    reason == Player.MEDIA_ITEM_TRANSITION_REASON_REPEAT ->
+                        TrackChangedReason.REPEATED
                     reason == Player.MEDIA_ITEM_TRANSITION_REASON_SEEK ->
                         when (mutationContext) {
-                            PlayerMutation.NEXT -> "skipped-next"
-                            PlayerMutation.PREVIOUS -> "skipped-previous"
-                            else -> "skipped-to"
+                            PlayerMutation.NEXT -> TrackChangedReason.SKIPPED_NEXT
+                            PlayerMutation.PREVIOUS -> TrackChangedReason.SKIPPED_PREVIOUS
+                            else -> TrackChangedReason.SKIPPED_TO
                         }
-                    reason == Player.MEDIA_ITEM_TRANSITION_REASON_PLAYLIST_CHANGED -> "removed"
-                    else -> "completed"
+                    reason == Player.MEDIA_ITEM_TRANSITION_REASON_PLAYLIST_CHANGED ->
+                        TrackChangedReason.REMOVED
+                    else -> TrackChangedReason.COMPLETED
                 }
             previousMediaItemIndex = currentIndex
             previousMediaItemId = currentId
             if (currentIndex >= 0) {
                 trackSourceManager.resetAttemptState()
-                emitTrackChanged(currentIndex, reasonStr)
+                emitTrackChanged(currentIndex, reason)
                 val wasPlaying = player.playWhenReady
                 if (
                     !requestProactiveRefreshIfNeeded(
@@ -793,7 +803,10 @@ class AudioPlaylist(
                         wasPlaying = wasPlaying,
                     )
                 ) {
-                    if (reasonStr != "completed" && reasonStr != "autoplay") {
+                    if (
+                        reason != TrackChangedReason.COMPLETED &&
+                            reason != TrackChangedReason.AUTOPLAY
+                    ) {
                         autoplayManager.bumpQueueVersion()
                     }
                     evaluateAutoplay()
@@ -816,7 +829,7 @@ class AudioPlaylist(
         if (currentLoopMode == LoopMode.AUTOPLAY && autoplayManager.onQueueEndedFallback(player))
             return
         playbackSessionActive = false
-        emitEvent("playbackEnded", mapOf("track" to currentTrackIndex))
+        emitEvent(TrackPlayerEvent.PlaybackEnded(currentTrackIndex))
     }
 
     private fun isLastInPlaybackOrder(): Boolean {
@@ -902,24 +915,23 @@ class AudioPlaylist(
         }
     }
 
-    private fun emitQueueChanged(reason: String, currentIndexOverride: Int? = null) {
+    private fun emitQueueChanged(reason: QueueChangedReason, currentIndexOverride: Int? = null) {
         val activeIdx =
             currentIndexOverride
                 ?: if (logicalSources.isEmpty()) -1
                 else player.currentMediaItemIndex.takeIf { it in logicalSources.indices } ?: 0
         emitEvent(
-            "queueChanged",
-            mapOf(
-                "tracks" to logicalSources.map { it.toEventMap() },
-                "playbackOrder" to getPlaybackOrderSnapshot(),
-                "currentIndex" to activeIdx,
-                "reason" to reason,
-            ),
+            TrackPlayerEvent.QueueChanged(
+                tracks = logicalSources.toList(),
+                playbackOrder = getPlaybackOrderSnapshot(),
+                currentIndex = activeIdx,
+                reason = reason,
+            )
         )
     }
 
-    private fun emitTrackChanged(currentIndex: Int, reasonStr: String) {
-        emitEvent("trackChanged", mapOf("track" to currentIndex, "reason" to reasonStr))
+    private fun emitTrackChanged(currentIndex: Int, reason: TrackChangedReason) {
+        emitEvent(TrackPlayerEvent.TrackChanged(track = currentIndex, reason = reason))
         val source = logicalSources.getOrNull(currentIndex) ?: return
         val trackMeta = Metadata(source.title, source.artist, source.album, source.artwork)
         metadata = trackMeta
@@ -930,18 +942,7 @@ class AudioPlaylist(
     }
 
     private fun emitMetadataChanged(meta: Metadata) {
-        emitEvent(
-            "metadataChanged",
-            mapOf(
-                "metadata" to
-                    mapOf(
-                        "title" to meta.title,
-                        "artist" to meta.artist,
-                        "album" to meta.album,
-                        "artwork" to meta.artwork,
-                    )
-            ),
-        )
+        emitEvent(TrackPlayerEvent.MetadataChanged(meta))
     }
 
     companion object {

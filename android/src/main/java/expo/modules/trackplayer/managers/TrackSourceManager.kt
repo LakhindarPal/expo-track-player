@@ -6,7 +6,9 @@ import androidx.media3.common.PlaybackException
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.HttpDataSource
 import expo.modules.trackplayer.models.AudioSource
+import expo.modules.trackplayer.models.PlaybackErrorCode
 import expo.modules.trackplayer.models.TrackSourcePatch
+import expo.modules.trackplayer.models.TrackSourceRequestReason
 import java.util.UUID
 
 /**
@@ -14,7 +16,7 @@ import java.util.UUID
  * normal tracks with a valid, unexpired URI.
  */
 @UnstableApi
-class TrackSourceManager(
+internal class TrackSourceManager(
     private val onRequest: (Request) -> Unit,
     private val onWaiting: () -> Unit,
     private val onResolved: (Request, TrackSourcePatch) -> Unit,
@@ -24,10 +26,10 @@ class TrackSourceManager(
     data class Request(
         val requestId: String,
         val index: Int,
-        val reason: String,
+        val reason: TrackSourceRequestReason,
         val resumePositionMs: Long,
         val wasPlaying: Boolean,
-        val errorCode: String? = null,
+        val errorCode: PlaybackErrorCode? = null,
         val errorMessage: String? = null,
     )
 
@@ -41,16 +43,20 @@ class TrackSourceManager(
     private val handler = Handler(Looper.getMainLooper())
     private var timeoutRunnable: Runnable? = null
 
-    fun needsProactiveRefresh(index: Int, source: AudioSource?, nowMs: Long = clock()): String? {
+    fun needsProactiveRefresh(
+        index: Int,
+        source: AudioSource?,
+        nowMs: Long = clock(),
+    ): TrackSourceRequestReason? {
         if (!hasListener || source == null || attemptedProactiveForIndex == index) {
             return null
         }
         if (source.uri.isNullOrBlank()) {
-            return "missing"
+            return TrackSourceRequestReason.MISSING
         }
         val expiresAt = source.expiresAt
         if (expiresAt != null && expiresAt.isFinite() && nowMs >= expiresAt - EXPIRY_LEAD_MS) {
-            return "expired"
+            return TrackSourceRequestReason.EXPIRED
         }
         return null
     }
@@ -60,10 +66,10 @@ class TrackSourceManager(
 
     fun request(
         index: Int,
-        reason: String,
+        reason: TrackSourceRequestReason,
         resumePositionMs: Long,
         wasPlaying: Boolean,
-        errorCode: String? = null,
+        errorCode: PlaybackErrorCode? = null,
         errorMessage: String? = null,
     ) {
         cancel()
@@ -78,7 +84,7 @@ class TrackSourceManager(
                 errorMessage = errorMessage,
             )
         pending = req
-        if (reason == "error") {
+        if (reason == TrackSourceRequestReason.ERROR) {
             attemptedErrorForIndex = index
         } else {
             attemptedProactiveForIndex = index

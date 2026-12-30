@@ -5,10 +5,10 @@ final class TrackSourceManager {
   struct Request {
     let requestId: String
     let index: Int
-    let reason: String
+    let reason: TrackSourceRequestReason
     let resumeTime: Double
     let wasPlaying: Bool
-    let errorCode: String?
+    let errorCode: PlaybackErrorCode?
     let errorMessage: String?
   }
 
@@ -43,16 +43,16 @@ final class TrackSourceManager {
     self.clock = clock
   }
 
-  func needsProactiveRefresh(index: Int, source: AudioSource?, nowMs: Double? = nil) -> String? {
+  func needsProactiveRefresh(index: Int, source: AudioSource?, nowMs: Double? = nil) -> TrackSourceRequestReason? {
     guard hasListener, let source, attemptedProactiveForIndex != index else { return nil }
     let trimmed = source.uri?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
     if trimmed.isEmpty {
-      return "missing"
+      return .missing
     }
     if let expiresAt = source.expiresAt, expiresAt.isFinite {
       let currentMs = nowMs ?? clock()
       if currentMs >= expiresAt - Self.expiryLeadMs {
-        return "expired"
+        return .expired
       }
     }
     return nil
@@ -64,10 +64,10 @@ final class TrackSourceManager {
 
   func request(
     index: Int,
-    reason: String,
+    reason: TrackSourceRequestReason,
     resumeTime: Double,
     wasPlaying: Bool,
-    errorCode: String? = nil,
+    errorCode: PlaybackErrorCode? = nil,
     errorMessage: String? = nil
   ) {
     cancel()
@@ -81,7 +81,7 @@ final class TrackSourceManager {
       errorMessage: errorMessage
     )
     pending = req
-    if reason == "error" {
+    if reason == .error {
       attemptedErrorForIndex = index
     } else {
       attemptedProactiveForIndex = index

@@ -1,4 +1,5 @@
 import type { RemoteControlConfig, Track } from "../types";
+import type { InternalEventMap, InternalRemoteEventName } from "../types/events";
 
 import {
   INTERNAL_REMOTE_BACKWARD,
@@ -19,13 +20,13 @@ interface MediaSessionActions {
   next(): void;
   previous(): void;
   seekTo(position: number): void;
-  emit(event: string, payload?: unknown): void;
+  emit<K extends InternalRemoteEventName>(event: K, ...args: Parameters<InternalEventMap[K]>): void;
 }
 
 type SessionLike = Pick<MediaSession, "setActionHandler"> &
   Partial<Pick<MediaSession, "setPositionState">> & {
-    metadata: unknown;
-    playbackState: string;
+    metadata: MediaMetadata | MediaMetadataInit | null;
+    playbackState: MediaSessionPlaybackState;
   };
 
 const ALL_ACTIONS = [
@@ -132,7 +133,7 @@ export class MediaSessionController {
     }
 
     const artworkUrl = typeof item.artwork === "string" ? item.artwork : undefined;
-    const init = {
+    const init: MediaMetadataInit = {
       title: item.title ?? "",
       artist: item.artist ?? "",
       album: item.album ?? "",
@@ -141,7 +142,7 @@ export class MediaSessionController {
     this.session.metadata = typeof MediaMetadata !== "undefined" ? new MediaMetadata(init) : init;
   }
 
-  updatePlaybackState(state: "none" | "paused" | "playing"): void {
+  updatePlaybackState(state: MediaSessionPlaybackState): void {
     if (this.session) {
       this.session.playbackState = state;
     }
