@@ -1,8 +1,6 @@
 package expo.modules.trackplayer.player
 
 import android.content.Context
-import android.os.Handler
-import android.os.Looper
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
@@ -110,7 +108,6 @@ internal class AudioPlaylist(
     private var mutationContext = PlayerMutation.NONE
     private var pendingAutoplayTransitionIndex = C.INDEX_UNSET
 
-    private val mainHandler = Handler(Looper.getMainLooper())
     private val sleepTimerManager: SleepTimerManager =
         SleepTimerManager(
             onPause = { player.pause() },

@@ -36,7 +36,7 @@ class BrowseTreeRepositoryTest {
         val root = BrowseTreeRepository.getNode(BrowseTreeRepository.ROOT_ID)
         assertNotNull(root)
         assertEquals(1, root?.children?.size)
-        assertEquals(1, BrowseTreeRepository.getRootChildren().size)
+        assertEquals(1, BrowseTreeRepository.getChildren(BrowseTreeRepository.ROOT_ID).size)
         assertEquals("Album 1", BrowseTreeRepository.getNode("album-1")?.title)
         assertEquals(3, BrowseTreeRepository.getChildren("album-1").size)
         assertTrue(BrowseTreeRepository.getChildren("missing").isEmpty())

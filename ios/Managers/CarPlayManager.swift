@@ -6,7 +6,6 @@ public class CarPlayManager: NSObject, CPInterfaceControllerDelegate {
   public static let shared = CarPlayManager()
 
   private var interfaceController: CPInterfaceController?
-  private var rootTemplate: CPListTemplate?
   private var browseTree: [BrowseNodeRecord] = []
   private var activeTrackId: String?
 
@@ -34,7 +33,6 @@ public class CarPlayManager: NSObject, CPInterfaceControllerDelegate {
   private func updateRootTemplate() {
     guard let interfaceController else { return }
     let newRoot = buildListTemplate(from: browseTree, title: "Library")
-    rootTemplate = newRoot
     interfaceController.setRootTemplate(newRoot, animated: true, completion: nil)
   }
 

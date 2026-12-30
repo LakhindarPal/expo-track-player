@@ -262,8 +262,4 @@ class ExpoTrackPlayerModule : Module() {
             mainHandler.post(block)
         }
     }
-
-    companion object {
-        val TAG: String = ExpoTrackPlayerModule::class.java.simpleName
-    }
 }

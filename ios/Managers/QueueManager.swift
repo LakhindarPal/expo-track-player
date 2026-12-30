@@ -127,11 +127,6 @@ class QueueManager {
     return nil
   }
 
-  func getNextSource() -> AudioSource? {
-    guard let idx = getNextQueueIndex(), actualQueue.indices.contains(idx) else { return nil }
-    return actualQueue[idx]
-  }
-
   @discardableResult
   func advanceCursor() -> Bool {
     guard let nextIdx = getNextQueueIndex() else { return false }

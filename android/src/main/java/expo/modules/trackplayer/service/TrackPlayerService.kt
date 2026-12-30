@@ -517,7 +517,8 @@ class TrackPlayerService : MediaLibraryService() {
 
     companion object {
         const val CHANNEL_ID = "expo_track_player_channel"
-        // Matches DefaultMediaNotificationProvider default so Media3 replaces the placeholder seamlessly.
+        // Matches DefaultMediaNotificationProvider default so Media3 replaces the placeholder
+        // seamlessly.
         private const val NOTIFICATION_ID = 1001
         const val ACTION_PLAY = "expo.modules.trackplayer.action.PLAY"
         const val ACTION_PAUSE = "expo.modules.trackplayer.action.PAUSE"

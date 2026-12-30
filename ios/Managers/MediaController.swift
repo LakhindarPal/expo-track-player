@@ -45,7 +45,6 @@ class MediaController {
   private var artworkTask: Task<Void, Never>?
   private var currentArtworkItemIdentifier: ObjectIdentifier?
   private var isLiveStream = false
-  private var currentOptions: RemoteControlConfig?
 
   func setActivePlayable(_ playable: (any LockScreenPlayable)?, options: RemoteControlConfig? = nil) {
     performOnMain {
@@ -63,7 +62,6 @@ class MediaController {
     performOnMain {
       guard playable.id == self.activePlayable?.id else { return }
       self.isLiveStream = options?.isLiveStream ?? playable.isLive
-      self.currentOptions = options
       self.applyRemoteCommandStates(options: options)
       self.updateNowPlayingInfoOnMain(for: playable)
     }
@@ -77,7 +75,6 @@ class MediaController {
     }
 
     activePlayable = playable
-    currentOptions = options
     playable?.isActiveForLockScreen = true
     isLiveStream = options?.isLiveStream ?? playable?.isLive ?? false
 
@@ -247,7 +244,6 @@ class MediaController {
   private func clearNowPlayingInfoOnMain() {
     nowPlayingInfoCenter.nowPlayingInfo = nil
     activePlayable = nil
-    currentOptions = nil
     isLiveStream = false
     resetArtworkState()
     currentArtworkItemIdentifier = nil

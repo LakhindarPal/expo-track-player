@@ -9,11 +9,6 @@ final class SleepTimerManager {
     return nil
   }
 
-  var endTimestampMs: Double? {
-    if case .duration(let endTimestamp) = state { return endTimestamp }
-    return nil
-  }
-
   var shouldPauseAtEnd: Bool {
     if case .tracks(let count) = state { return count == 1 }
     return false

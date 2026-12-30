@@ -31,8 +31,6 @@ internal object BrowseTreeRepository {
         listeners.forEach { it() }
     }
 
-    fun getRootChildren(): List<BrowseNodeRecord> = synchronized(lock) { rootNodes }
-
     fun getNode(id: String): BrowseNodeRecord? =
         synchronized(lock) {
             if (id == ROOT_ID) {
