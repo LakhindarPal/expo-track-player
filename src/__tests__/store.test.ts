@@ -143,6 +143,9 @@ describe("TrackPlayerStore Unit & Stress Tests", () => {
     const listener = jest.fn();
     const unsubscribe = store.subscribe(listener);
 
+    store.updateActiveMetadata({ title: "Ignored" });
+    expect(store.getActiveMetadataSnapshot()).toBeNull();
+
     store.updateQueue(
       [
         { id: "1", uri: "a.mp3" },
@@ -177,5 +180,39 @@ describe("TrackPlayerStore Unit & Stress Tests", () => {
     expect(store.getActiveMetadataSnapshot()).toBeNull();
 
     unsubscribe();
+  });
+
+  test("caches derived nowPlaying view and effective playbackOrder snapshots", () => {
+    const emptyNow = store.getNowPlayingViewSnapshot();
+    expect(emptyNow).toEqual({ index: -1, track: null });
+    expect(store.getNowPlayingViewSnapshot()).toBe(emptyNow);
+    expect(store.getEffectivePlaybackOrderSnapshot()).toEqual([]);
+
+    const tracks: Track[] = [
+      { id: "1", uri: "1.mp3", title: "One" },
+      { id: "2", uri: "2.mp3", title: "Two" },
+    ];
+    store.updateQueue(tracks, [1, 0], 1);
+
+    const view1 = store.getNowPlayingViewSnapshot();
+    expect(view1).toEqual({ index: 1, track: tracks[1] });
+    // Unrelated progress change keeps cached view reference
+    store.updateProgress(10, 20, 100);
+    expect(store.getNowPlayingViewSnapshot()).toBe(view1);
+
+    // Metadata overlay produces new view without mutating queue
+    store.updateActiveMetadata({ title: "Live Two" });
+    const view2 = store.getNowPlayingViewSnapshot();
+    expect(view2).not.toBe(view1);
+    expect(view2.track?.title).toBe("Live Two");
+    expect(store.getQueueSnapshot()[1].title).toBe("Two");
+
+    // Sequential order cached when shuffle is off; playbackOrder returned when shuffle is on
+    const seq1 = store.getEffectivePlaybackOrderSnapshot();
+    expect(seq1).toEqual([0, 1]);
+    expect(store.getEffectivePlaybackOrderSnapshot()).toBe(seq1);
+
+    store.updateShuffleMode(true);
+    expect(store.getEffectivePlaybackOrderSnapshot()).toEqual([1, 0]);
   });
 });

@@ -1,6 +1,5 @@
 import AVFoundation
 import UniformTypeIdentifiers
-import ExpoModulesCore
 
 struct AudioUtils {
   static func createAVPlayerItem(from source: AudioSource?) -> AVPlayerItem? {
@@ -17,18 +16,13 @@ struct AudioUtils {
 
     var options: [String: Any] = [:]
     if let headers = source.headers, !headers.isEmpty {
-      options["AVURLAssetHTTPHeaderFieldsKey"] = headers
+      options[AVURLAssetHTTPHeaderFieldsKey] = headers
     }
 
     let asset = AVURLAsset(url: finalUrl, options: options.isEmpty ? nil : options)
     let item = AVPlayerItem(asset: asset, automaticallyLoadedAssetKeys: [.tracks, .duration])
     item.preferredForwardBufferDuration = 6.0
-
-    if source.isLive == true {
-      item.canUseNetworkResourcesForLiveStreamingWhilePaused = true
-    } else {
-      item.canUseNetworkResourcesForLiveStreamingWhilePaused = false
-    }
+    item.canUseNetworkResourcesForLiveStreamingWhilePaused = source.isLive == true
 
     return item
   }

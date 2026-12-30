@@ -18,30 +18,31 @@ internal class TrackMediaSourceFactory(
 
     private var drmSessionManagerProvider: DrmSessionManagerProvider? = null
     private var loadErrorHandlingPolicy: LoadErrorHandlingPolicy? = null
-    private val supportedContentTypes: IntArray by lazy {
-        DefaultMediaSourceFactory(context).supportedTypes
-    }
+    private val defaultFactory: DefaultMediaSourceFactory =
+        DefaultMediaSourceFactory(context).setDataSourceFactory(baseDataSourceFactory)
 
     override fun createMediaSource(mediaItem: MediaItem): MediaSource {
         val headers = (mediaItem.localConfiguration?.tag as? AudioSource)?.headers
-        val dataSourceFactory =
-            if (!headers.isNullOrEmpty()) {
-                HeaderInjectingDataSourceFactory(baseDataSourceFactory, headers)
-            } else {
-                baseDataSourceFactory
+        if (headers.isNullOrEmpty()) {
+            return defaultFactory.createMediaSource(mediaItem)
+        }
+        val headerFactory = HeaderInjectingDataSourceFactory(baseDataSourceFactory, headers)
+        return DefaultMediaSourceFactory(context)
+            .setDataSourceFactory(headerFactory)
+            .apply {
+                drmSessionManagerProvider?.let(::setDrmSessionManagerProvider)
+                loadErrorHandlingPolicy?.let(::setLoadErrorHandlingPolicy)
             }
-        val factory = DefaultMediaSourceFactory(context).setDataSourceFactory(dataSourceFactory)
-        drmSessionManagerProvider?.let(factory::setDrmSessionManagerProvider)
-        loadErrorHandlingPolicy?.let(factory::setLoadErrorHandlingPolicy)
-        return factory.createMediaSource(mediaItem)
+            .createMediaSource(mediaItem)
     }
 
-    override fun getSupportedTypes(): IntArray = supportedContentTypes
+    override fun getSupportedTypes(): IntArray = defaultFactory.supportedTypes
 
     override fun setDrmSessionManagerProvider(
         drmSessionManagerProvider: DrmSessionManagerProvider
     ): MediaSource.Factory {
         this.drmSessionManagerProvider = drmSessionManagerProvider
+        defaultFactory.setDrmSessionManagerProvider(drmSessionManagerProvider)
         return this
     }
 
@@ -49,6 +50,7 @@ internal class TrackMediaSourceFactory(
         loadErrorHandlingPolicy: LoadErrorHandlingPolicy
     ): MediaSource.Factory {
         this.loadErrorHandlingPolicy = loadErrorHandlingPolicy
+        defaultFactory.setLoadErrorHandlingPolicy(loadErrorHandlingPolicy)
         return this
     }
 }

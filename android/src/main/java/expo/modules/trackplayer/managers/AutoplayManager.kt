@@ -103,7 +103,6 @@ internal class AutoplayManager(
             return
         }
 
-        // Entering the last track in playback order while in Autoplay mode
         cancel(player)
         lastRequestedKey = trackKey
         val reqId = UUID.randomUUID().toString()
@@ -152,12 +151,11 @@ internal class AutoplayManager(
         pendingMediaItem = mediaItem
 
         if (wasWaiting) {
-            // User already hit next() while recommendation was in flight; play immediately.
             promoteImmediately(player)
             return
         }
 
-        // Start internal preloading via Media3 DefaultPreloadManager (NOT added to ExoPlayer yet).
+        // Preload internally without adding to ExoPlayer yet.
         state = State.PRELOADING
         emitTrackChanged(source)
         try {
@@ -169,7 +167,6 @@ internal class AutoplayManager(
             preloadedMediaSource = null
         }
 
-        // If playback already ended while awaiting the response, play now.
         if (player.playbackState == ExoPlayer.STATE_ENDED) {
             promoteImmediately(player)
         }

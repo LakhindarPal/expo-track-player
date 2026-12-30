@@ -209,6 +209,7 @@ export type InternalEventMap = {
 export type InternalEventName = keyof InternalEventMap;
 
 export interface NativeAudioModule extends NativeModule<InternalEventMap> {
+  // Explicit overload required: expo-modules-core 58.2's NativeModule<TEventsMap> drops TEventsMap.
   addListener<K extends InternalEventName>(
     eventName: K,
     listener: InternalEventMap[K],

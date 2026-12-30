@@ -175,33 +175,14 @@ internal class AudioMediaSessionCallback(private val service: TrackPlayerService
         command: SessionCommand,
         args: Bundle,
     ): ListenableFuture<SessionResult> {
-        return when (command.customAction) {
-            TrackPlayerService.ACTION_SEEK_FORWARD -> {
-                service.seekForward()
-                Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
-            }
-
-            TrackPlayerService.ACTION_SEEK_BACKWARD -> {
-                service.seekBackward()
-                Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
-            }
-
-            TrackPlayerService.ACTION_NEXT_TRACK -> {
-                service.nextTrack()
-                Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
-            }
-
-            TrackPlayerService.ACTION_PREVIOUS_TRACK -> {
-                service.previousTrack()
-                Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
-            }
-
-            TrackPlayerService.ACTION_STOP -> {
-                service.stopPlayback()
-                Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
-            }
-
-            else -> super.onCustomCommand(session, controller, command, args)
+        when (command.customAction) {
+            TrackPlayerService.ACTION_SEEK_FORWARD -> service.seekForward()
+            TrackPlayerService.ACTION_SEEK_BACKWARD -> service.seekBackward()
+            TrackPlayerService.ACTION_NEXT_TRACK -> service.nextTrack()
+            TrackPlayerService.ACTION_PREVIOUS_TRACK -> service.previousTrack()
+            TrackPlayerService.ACTION_STOP -> service.stopPlayback()
+            else -> return super.onCustomCommand(session, controller, command, args)
         }
+        return Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
     }
 }

@@ -233,6 +233,7 @@ export class HtmlAudioEngine {
       return;
     }
     const target = Math.max(0, seconds);
+    // Setting currentTime before HAVE_METADATA is ignored or reset by browsers.
     if (this.audio.readyState < 1) {
       this.pendingSeekTime = target;
       return;

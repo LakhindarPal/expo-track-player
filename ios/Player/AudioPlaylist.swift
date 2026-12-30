@@ -167,6 +167,9 @@ class AudioPlaylist: NSObject, LockScreenPlayable {
 
       if let mergedMetadata {
         self.metadata = mergedMetadata
+        if self.isActiveForLockScreen {
+          MediaController.shared.updateNowPlayingInfo(for: self)
+        }
         self.emitMetadataChanged(mergedMetadata)
       }
     }
@@ -519,6 +522,7 @@ class AudioPlaylist: NSObject, LockScreenPlayable {
     sleepTimerManager.clear()
   }
 
+  // AVQueuePlayer must pause at item end for both RepeatMode.Track and the final sleep-timer track.
   func syncActionAtItemEnd() {
     player.actionAtItemEnd = (queueManager.loopMode == .track || sleepTimerManager.shouldPauseAtEnd)
       ? .pause

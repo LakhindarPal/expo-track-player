@@ -1,14 +1,22 @@
 package expo.modules.trackplayer.service
 
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.content.Context
 import android.content.Intent
+import android.content.pm.ServiceInfo
 import android.media.AudioManager
+import android.os.Build
 import android.os.Bundle
 import android.os.IBinder
 import androidx.annotation.OptIn
+import androidx.core.app.NotificationCompat
 import androidx.media3.common.ForwardingPlayer
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.session.CommandButton
+import androidx.media3.session.DefaultMediaNotificationProvider
 import androidx.media3.session.MediaLibraryService
 import androidx.media3.session.MediaLibraryService.MediaLibrarySession
 import androidx.media3.session.MediaSession
@@ -35,8 +43,6 @@ class TrackPlayerService : MediaLibraryService() {
     internal var currentPlayable: LockScreenPlayable? = null
     internal var currentOptions: RemoteControlConfig? = null
 
-    internal val notificationProvider = MediaNotificationProvider(this)
-
     private var weakContext: WeakReference<AppContext>? = null
     internal var appContext: AppContext?
         get() = weakContext?.get()
@@ -54,13 +60,18 @@ class TrackPlayerService : MediaLibraryService() {
     override fun onCreate() {
         super.onCreate()
         audioManager = getSystemService(AUDIO_SERVICE) as AudioManager
-        notificationProvider.createNotificationChannelIfNeeded()
-        notificationProvider.ensureForegroundNotification()
+        setMediaNotificationProvider(
+            DefaultMediaNotificationProvider.Builder(this)
+                .setChannelId(CHANNEL_ID)
+                .setNotificationId(NOTIFICATION_ID)
+                .build()
+        )
+        ensurePlaceholderForegroundNotification()
         BrowseTreeRepository.addChangeListener(browseTreeListener)
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        notificationProvider.ensureForegroundNotification()
+        ensurePlaceholderForegroundNotification()
         val currentPlayer = currentPlayable?.player
         val context = appContext
         if (currentPlayer == null || context == null) {
@@ -96,8 +107,49 @@ class TrackPlayerService : MediaLibraryService() {
             }
         }
 
-        notificationProvider.postOrStartForegroundNotification(startInForeground = false)
         return super.onStartCommand(intent, flags, startId)
+    }
+
+    // Satisfies Android 14+ foreground-start deadline before the MediaLibrarySession is attached.
+    private fun ensurePlaceholderForegroundNotification() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val manager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+            if (manager.getNotificationChannel(CHANNEL_ID) == null) {
+                manager.createNotificationChannel(
+                    NotificationChannel(
+                        CHANNEL_ID,
+                        "Playback Controls",
+                        NotificationManager.IMPORTANCE_LOW,
+                    )
+                )
+            }
+        }
+        val notification =
+            NotificationCompat.Builder(this, CHANNEL_ID)
+                .setSmallIcon(androidx.media3.session.R.drawable.media3_icon_circular_play)
+                .setContentTitle("\u200E")
+                .setCategory(NotificationCompat.CATEGORY_TRANSPORT)
+                .setSilent(true)
+                .setShowWhen(false)
+                .build()
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                startForeground(
+                    NOTIFICATION_ID,
+                    notification,
+                    ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK,
+                )
+            } else {
+                startForeground(NOTIFICATION_ID, notification)
+            }
+        } catch (e: Exception) {
+            appContext
+                ?.jsLogger
+                ?.error(
+                    "[expo-track-player] Failed to promote TrackPlayerService to foreground",
+                    e,
+                )
+        }
     }
 
     private fun shouldPlayInSilentMode() =
@@ -210,12 +262,7 @@ class TrackPlayerService : MediaLibraryService() {
             }
         }
 
-        session.setCustomLayout(buttons)
         session.setMediaButtonPreferences(buttons)
-    }
-
-    override fun onUpdateNotification(session: MediaSession, startInForegroundRequired: Boolean) {
-        notificationProvider.postOrStartForegroundNotification(startInForegroundRequired)
     }
 
     private fun resolveSessionPlayer(
@@ -283,7 +330,6 @@ class TrackPlayerService : MediaLibraryService() {
         playable: LockScreenPlayable,
         metadata: Metadata?,
         options: RemoteControlConfig?,
-        startInForeground: Boolean,
     ) {
         mediaSession?.let {
             removeSession(it)
@@ -298,14 +344,24 @@ class TrackPlayerService : MediaLibraryService() {
                 MetadataInjectingPlayer(resolveSessionPlayer(playable, options)).apply {
                     updateMetadata(metadata)
                 }
-            val session =
+            val sessionBuilder =
                 MediaLibrarySession.Builder(
                         context,
                         sessionPlayer,
                         AudioMediaSessionCallback(this@TrackPlayerService),
                     )
                     .setId("ExpoTrackPlayerSession_${playable.player.hashCode()}")
-                    .build()
+            packageManager.getLaunchIntentForPackage(packageName)?.let { launchIntent ->
+                val activityIntent =
+                    PendingIntent.getActivity(
+                        context,
+                        0,
+                        launchIntent,
+                        PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+                    )
+                sessionBuilder.setSessionActivity(activityIntent)
+            }
+            val session = sessionBuilder.build()
 
             playable.mediaSession.release()
             playable.mediaSession = session
@@ -314,7 +370,6 @@ class TrackPlayerService : MediaLibraryService() {
             sessionMetadataPlayer = sessionPlayer
 
             updateSessionCustomLayout(playable.player.isPlaying)
-            notificationProvider.postOrStartForegroundNotification(startInForeground)
             removePlayerListener()
             addPlayerListener(playable)
         }
@@ -329,21 +384,18 @@ class TrackPlayerService : MediaLibraryService() {
         if (isSwitch) {
             removePlayerListener()
             currentPlayable?.isActiveForLockScreen = false
-            notificationProvider.hideNotification()
         }
         currentPlayable = playable
         currentMetadata = metadata
         currentOptions = options
         playable.isActiveForLockScreen = true
-        notificationProvider.updateArtwork(metadata, postUpdate = false)
-        rebuildSession(playable, metadata, options, startInForeground = isSwitch)
+        rebuildSession(playable, metadata, options)
     }
 
     internal fun setPlayableMetadata(playable: LockScreenPlayable, metadata: Metadata?) {
         if (playable != currentPlayable || metadata == currentMetadata) return
         currentMetadata = metadata
         sessionMetadataPlayer?.updateMetadata(metadata)
-        notificationProvider.updateArtwork(metadata)
     }
 
     fun unregisterPlayable() {
@@ -357,7 +409,6 @@ class TrackPlayerService : MediaLibraryService() {
         }
         mediaSession = null
         sessionMetadataPlayer = null
-        notificationProvider.clearArtwork()
         playable?.assignBasicMediaSession()
         currentPlayable = null
         stopForeground(STOP_FOREGROUND_REMOVE)
@@ -434,7 +485,6 @@ class TrackPlayerService : MediaLibraryService() {
     override fun onDestroy() {
         BrowseTreeRepository.removeChangeListener(browseTreeListener)
         removePlayerListener()
-        notificationProvider.release()
         mediaSession?.let {
             removeSession(it)
             it.release()
@@ -452,11 +502,6 @@ class TrackPlayerService : MediaLibraryService() {
             object : Player.Listener {
                 override fun onIsPlayingChanged(isPlaying: Boolean) {
                     updateSessionCustomLayout(isPlaying)
-                    notificationProvider.postOrStartForegroundNotification(false)
-                }
-
-                override fun onPlaybackStateChanged(playbackState: Int) {
-                    notificationProvider.postOrStartForegroundNotification(false)
                 }
             }
         playbackListener = listener
@@ -472,6 +517,8 @@ class TrackPlayerService : MediaLibraryService() {
 
     companion object {
         const val CHANNEL_ID = "expo_track_player_channel"
+        // Matches DefaultMediaNotificationProvider default so Media3 replaces the placeholder seamlessly.
+        private const val NOTIFICATION_ID = 1001
         const val ACTION_PLAY = "expo.modules.trackplayer.action.PLAY"
         const val ACTION_PAUSE = "expo.modules.trackplayer.action.PAUSE"
         const val ACTION_TOGGLE = "expo.modules.trackplayer.action.TOGGLE"

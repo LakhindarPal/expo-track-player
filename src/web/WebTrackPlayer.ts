@@ -668,6 +668,7 @@ export class WebTrackPlayer extends EventEmitter<InternalEventMap> {
         this.evaluateAutoplay();
         break;
       case "paused":
+        // Ignore transient pause emitted by <audio>.load() during an intentional autoplay switch.
         if (!this.pendingAutoplayLoad) {
           this.playWhenReady = false;
         }

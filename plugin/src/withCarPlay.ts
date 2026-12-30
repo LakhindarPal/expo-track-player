@@ -11,13 +11,11 @@ interface SceneManifest {
 }
 
 export const withCarPlay: ConfigPlugin = (config) => {
-  // 1. Add the CarPlay entitlement
   config = withEntitlementsPlist(config, (config) => {
     config.modResults["com.apple.developer.carplay-audio"] = true;
     return config;
   });
 
-  // 2. Inject UIApplicationSceneManifest for CPTemplateApplicationSceneSessionRoleApplication
   config = withInfoPlist(config, (config) => {
     if (!config.modResults.UIApplicationSceneManifest) {
       config.modResults.UIApplicationSceneManifest = {};

@@ -26,10 +26,6 @@ import expo.modules.trackplayer.models.TrackPlayerEvent
 import expo.modules.trackplayer.models.TrackSourcePatch
 import expo.modules.trackplayer.player.AudioPlaylist
 import expo.modules.trackplayer.utils.ResourceUtils
-import kotlinx.coroutines.DelicateCoroutinesApi
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.GlobalScope
-import kotlinx.coroutines.launch
 import okhttp3.OkHttpClient
 
 @androidx.annotation.OptIn(UnstableApi::class)
@@ -42,7 +38,6 @@ class ExpoTrackPlayerModule : Module() {
 
     private var singletonPlaylist: AudioPlaylist? = null
 
-    @OptIn(DelicateCoroutinesApi::class)
     override fun definition() = ModuleDefinition {
         Name("ExpoTrackPlayer")
 
@@ -52,11 +47,7 @@ class ExpoTrackPlayerModule : Module() {
             val playlist = singletonPlaylist
             singletonPlaylist = null
             if (playlist != null) {
-                // Use GlobalScope because appContext.mainQueue is cancelled during reload (SDK 58
-                // pattern).
-                GlobalScope.launch(Dispatchers.Main) {
-                    playlist.destroy()
-                }
+                runOnMain { playlist.destroy() }
             }
         }
 

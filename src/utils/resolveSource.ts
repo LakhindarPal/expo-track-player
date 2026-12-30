@@ -3,37 +3,32 @@ import { Image } from "react-native";
 
 import type { AudioMetadata, BrowseNode, Track, TrackSourcePatch } from "../types/options";
 
-function resolveArtwork(artwork: string | number | undefined): string | undefined {
-  if (typeof artwork === "number") {
-    const resolved = Image.resolveAssetSource(artwork);
-    return typeof resolved?.uri === "string" && resolved.uri.length > 0 ? resolved.uri : undefined;
+function applyResolvedArtwork<T extends { artwork?: string | number }>(target: T): void {
+  if (typeof target.artwork !== "number") {
+    return;
   }
-  return artwork;
+  const resolved = Image.resolveAssetSource(target.artwork);
+  if (typeof resolved?.uri === "string" && resolved.uri.length > 0) {
+    target.artwork = resolved.uri;
+  } else {
+    delete target.artwork;
+  }
+}
+
+function resolveAssetUri(assetId: number): string | null {
+  const asset = Asset.fromModule(assetId);
+  return asset.localUri ?? asset.uri ?? null;
 }
 
 export function resolveMetadata(metadata: AudioMetadata): AudioMetadata {
   const resolved: AudioMetadata = { ...metadata };
-  if (typeof resolved.artwork === "number") {
-    const artworkUri = resolveArtwork(resolved.artwork);
-    if (artworkUri) {
-      resolved.artwork = artworkUri;
-    } else {
-      delete resolved.artwork;
-    }
-  }
+  applyResolvedArtwork(resolved);
   return resolved;
 }
 
 export function resolveBrowseNode(node: BrowseNode): BrowseNode {
   const resolved: BrowseNode = { ...node };
-  if (typeof resolved.artwork === "number") {
-    const artworkUri = resolveArtwork(resolved.artwork);
-    if (artworkUri) {
-      resolved.artwork = artworkUri;
-    } else {
-      delete resolved.artwork;
-    }
-  }
+  applyResolvedArtwork(resolved);
   if (resolved.track !== undefined) {
     const resolvedTrack = resolveSource(resolved.track);
     if (resolvedTrack) {
@@ -58,8 +53,7 @@ export function resolveBrowseTree(tree: BrowseNode[]): BrowseNode[] {
 export function resolveSourcePatch(patch: TrackSourcePatch): TrackSourcePatch | null {
   const resolved: TrackSourcePatch = { ...patch };
   if (typeof resolved.uri === "number") {
-    const asset = Asset.fromModule(resolved.uri);
-    const sourceUri = asset.localUri ?? asset.uri;
+    const sourceUri = resolveAssetUri(resolved.uri);
     if (!sourceUri) {
       return null;
     }
@@ -83,19 +77,10 @@ export function resolveSource(source?: Track | null): Track | null {
   }
 
   const resolvedSource: Track = { ...source };
-
-  if (typeof resolvedSource.artwork === "number") {
-    const artworkUri = resolveArtwork(resolvedSource.artwork);
-    if (artworkUri) {
-      resolvedSource.artwork = artworkUri;
-    } else {
-      delete resolvedSource.artwork;
-    }
-  }
+  applyResolvedArtwork(resolvedSource);
 
   if (typeof resolvedSource.uri === "number") {
-    const asset = Asset.fromModule(resolvedSource.uri);
-    const sourceUri = asset.localUri ?? asset.uri;
+    const sourceUri = resolveAssetUri(resolvedSource.uri);
     if (!sourceUri) {
       return null;
     }

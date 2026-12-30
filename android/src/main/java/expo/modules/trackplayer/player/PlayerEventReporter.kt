@@ -14,10 +14,7 @@ import expo.modules.trackplayer.models.PlaybackErrorCode
 import expo.modules.trackplayer.models.PlaybackStateValue
 import expo.modules.trackplayer.models.TrackPlayerEvent
 
-/**
- * Focused Media3 listener and periodic progress reporter for [AudioPlaylist]. Avoids multi-level
- * player base-class inheritance while keeping event reporting readable.
- */
+/** Focused Media3 listener and periodic progress reporter for [AudioPlaylist]. */
 @UnstableApi
 internal class PlayerEventReporter(
     private val player: ExoPlayer,

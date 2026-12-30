@@ -1,6 +1,6 @@
 {
   "compilerOptions": {
-    "lib": ["dom", "DOM.Iterable", "esnext"],
+    "lib": ["dom", "esnext"],
     "typeRoots": ["./src/ts-declarations", "./node_modules/@types"],
     "jsx": "react-native",
     "target": "esnext",

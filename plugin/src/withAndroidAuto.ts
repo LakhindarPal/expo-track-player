@@ -8,7 +8,6 @@ import * as fs from "fs";
 import * as path from "path";
 
 export const withAndroidAuto: ConfigPlugin = (config) => {
-  // Add the application metadata for Android Auto
   config = withAndroidManifest(config, (config) => {
     const mainApplication = config.modResults.manifest.application?.[0];
     if (mainApplication) {
@@ -38,7 +37,6 @@ export const withAndroidAuto: ConfigPlugin = (config) => {
     return config;
   });
 
-  // Write the XML file
   config = withDangerousMod(config, [
     "android",
     async (config) => {

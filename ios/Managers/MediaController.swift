@@ -42,7 +42,7 @@ class MediaController {
 
   private var currentArtworkUrl: URL?
   private var cachedArtwork: MPMediaItemArtwork?
-  private var artworkLoadToken: UUID?
+  private var artworkTask: Task<Void, Never>?
   private var currentArtworkItemIdentifier: ObjectIdentifier?
   private var isLiveStream = false
   private var currentOptions: RemoteControlConfig?
@@ -203,9 +203,10 @@ class MediaController {
     }
 
     if currentArtworkUrl != artworkUrl {
+      artworkTask?.cancel()
+      artworkTask = nil
       currentArtworkUrl = artworkUrl
       cachedArtwork = nil
-      artworkLoadToken = nil
     }
 
     if let cachedArtwork {
@@ -213,26 +214,33 @@ class MediaController {
       return
     }
 
-    guard artworkLoadToken == nil else { return }
+    guard artworkTask == nil else { return }
 
-    let loadToken = UUID()
-    artworkLoadToken = loadToken
-
-    loadArtworkFromURL(url: artworkUrl) { [weak self] artwork in
-      guard let self, self.artworkLoadToken == loadToken else { return }
-      self.artworkLoadToken = nil
-
-      guard self.activePlayable?.id == playable.id,
-            self.currentArtworkUrl == artworkUrl,
-            self.currentArtworkItemIdentifier == currentItemIdentifier,
-            let artwork else {
-        return
+    artworkTask = Task { [weak self] in
+      var loadedArtwork: MPMediaItemArtwork?
+      #if canImport(UIKit)
+      if let (data, _) = try? await URLSession.shared.data(from: artworkUrl),
+         !Task.isCancelled,
+         let image = UIImage(data: data) {
+        loadedArtwork = MPMediaItemArtwork(boundsSize: image.size) { _ in image }
       }
+      #endif
 
-      self.cachedArtwork = artwork
-      var latestInfo = self.nowPlayingInfoCenter.nowPlayingInfo ?? [String: Any]()
-      latestInfo[MPMediaItemPropertyArtwork] = artwork
-      self.nowPlayingInfoCenter.nowPlayingInfo = latestInfo
+      guard !Task.isCancelled else { return }
+      await MainActor.run {
+        guard let self else { return }
+        self.artworkTask = nil
+        guard self.activePlayable?.id == playable.id,
+              self.currentArtworkUrl == artworkUrl,
+              self.currentArtworkItemIdentifier == currentItemIdentifier,
+              let loadedArtwork else {
+          return
+        }
+        self.cachedArtwork = loadedArtwork
+        var latestInfo = self.nowPlayingInfoCenter.nowPlayingInfo ?? [String: Any]()
+        latestInfo[MPMediaItemPropertyArtwork] = loadedArtwork
+        self.nowPlayingInfoCenter.nowPlayingInfo = latestInfo
+      }
     }
   }
 
@@ -254,24 +262,10 @@ class MediaController {
   }
 
   private func resetArtworkState() {
+    artworkTask?.cancel()
+    artworkTask = nil
     currentArtworkUrl = nil
     cachedArtwork = nil
-    artworkLoadToken = nil
-  }
-
-  private func loadArtworkFromURL(url: URL, completion: @escaping (MPMediaItemArtwork?) -> Void) {
-    URLSession.shared.dataTask(with: url) { data, _, error in
-      #if canImport(UIKit)
-      guard error == nil, let data, let image = UIImage(data: data) else {
-        self.performOnMain { completion(nil) }
-        return
-      }
-      let artwork = MPMediaItemArtwork(boundsSize: image.size) { _ in image }
-      self.performOnMain { completion(artwork) }
-      #else
-      self.performOnMain { completion(nil) }
-      #endif
-    }.resume()
   }
 
   /// Registers all MPRemoteCommandCenter targets exactly once per lifetime (RNTP v5 #2664 fix).
@@ -398,14 +392,19 @@ class MediaController {
   }
 
   private func disableRemoteCommands() {
-    remoteCommandCenter.playCommand.isEnabled = false
-    remoteCommandCenter.pauseCommand.isEnabled = false
-    remoteCommandCenter.togglePlayPauseCommand.isEnabled = false
-    remoteCommandCenter.stopCommand.isEnabled = false
-    remoteCommandCenter.changePlaybackPositionCommand.isEnabled = false
-    remoteCommandCenter.skipForwardCommand.isEnabled = false
-    remoteCommandCenter.skipBackwardCommand.isEnabled = false
-    remoteCommandCenter.nextTrackCommand.isEnabled = false
-    remoteCommandCenter.previousTrackCommand.isEnabled = false
+    let commands: [MPRemoteCommand] = [
+      remoteCommandCenter.playCommand,
+      remoteCommandCenter.pauseCommand,
+      remoteCommandCenter.togglePlayPauseCommand,
+      remoteCommandCenter.stopCommand,
+      remoteCommandCenter.changePlaybackPositionCommand,
+      remoteCommandCenter.skipForwardCommand,
+      remoteCommandCenter.skipBackwardCommand,
+      remoteCommandCenter.nextTrackCommand,
+      remoteCommandCenter.previousTrackCommand,
+    ]
+    for command in commands {
+      command.isEnabled = false
+    }
   }
 }

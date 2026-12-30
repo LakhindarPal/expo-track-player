@@ -269,6 +269,11 @@ describe("TrackPlayer API Detailed Methods & Edge Cases Unit Tests", () => {
       "[expo-track-player] setQueue expected an array of tracks",
     );
 
+    TrackPlayer.addTrack(null as never);
+    expect(consoleWarnSpy).toHaveBeenCalledWith(
+      "[expo-track-player] addTrack expected a track object",
+    );
+
     TrackPlayer.addTrack({ title: "mock_null_resolve" } as never);
     expect(consoleWarnSpy).toHaveBeenCalledWith(
       "[expo-track-player] addTrack expected a valid track object",
@@ -741,6 +746,9 @@ describe("TrackPlayer API Detailed Methods & Edge Cases Unit Tests", () => {
     expect(store.getPlaybackOrderSnapshot()).toEqual([1, 0]);
 
     // When shuffle is off or stored order length mismatches, normalize to sequential [0..n-1]
+    store.updateShuffleMode(true);
+    store.updatePlaybackOrder([0]);
+    expect(TrackPlayer.getSnapshot().playbackOrder).toEqual([0, 1]);
     store.updateShuffleMode(false);
     expect(TrackPlayer.getSnapshot().playbackOrder).toEqual([0, 1]);
 
@@ -832,6 +840,19 @@ describe("TrackPlayer API Detailed Methods & Edge Cases Unit Tests", () => {
     expect(ExpoTrackPlayerModule.reshuffle).not.toHaveBeenCalled();
     expect(ExpoTrackPlayerModule.setShuffleMode).toHaveBeenCalledWith(true);
     expect(ExpoTrackPlayerModule.seekTo).toHaveBeenCalledWith(10);
+
+    // Mismatched playbackOrder length while queue is intact falls back to setShuffleMode(true)
+    jest.clearAllMocks();
+    TrackPlayer.restoreSnapshot({
+      queue: [
+        { id: "a", uri: "a.mp3" },
+        { id: "b", uri: "b.mp3" },
+      ],
+      shuffleMode: true,
+      playbackOrder: [0],
+    });
+    expect(ExpoTrackPlayerModule.reshuffle).not.toHaveBeenCalled();
+    expect(ExpoTrackPlayerModule.setShuffleMode).toHaveBeenCalledWith(true);
 
     // Invalid permutation while queue is intact falls back to setShuffleMode(true)
     jest.clearAllMocks();

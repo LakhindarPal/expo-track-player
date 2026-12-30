@@ -22,10 +22,8 @@ jest.mock("expo-asset", () => ({
   },
 }));
 
-jest.mock("expo-modules-core", () => {
-  const actual = jest.requireActual("expo-modules-core");
-  return {
-    ...actual,
-    requireNativeViewManager: jest.fn((viewName) => viewName),
-  };
-});
+jest.mock("expo", () => ({
+  requireNativeView: jest.fn((moduleName, viewName) => viewName ?? moduleName),
+}));
+
+jest.mock("expo-modules-core", () => jest.requireActual("expo-modules-core"));

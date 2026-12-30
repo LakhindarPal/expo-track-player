@@ -1,7 +1,10 @@
-import type { AudioMetadata, Progress, Track } from "../types";
+import type { AudioMetadata, NowPlaying, Progress, Track } from "../types";
 import type { InternalSleepTimerState } from "../types/events";
 
 import { PlaybackState, RepeatMode } from "../types";
+
+const EMPTY_NOW_PLAYING: NowPlaying = { index: -1, track: null };
+const EMPTY_ORDER: number[] = [];
 
 interface State {
   playbackState: PlaybackState;
@@ -41,6 +44,11 @@ class TrackPlayerStore {
   private sleepTimerTickInterval: ReturnType<typeof setInterval> | null = null;
   private sleepTimerNow = Date.now();
   private state: State = createDefaultState();
+  private cachedNowPlaying: NowPlaying = EMPTY_NOW_PLAYING;
+  private cachedNowPlayingIndex = -1;
+  private cachedNowPlayingTrack: Track | null = null;
+  private cachedNowPlayingMetadata: AudioMetadata | null = null;
+  private cachedSequentialOrder: number[] = EMPTY_ORDER;
 
   subscribe = (listener: () => void): (() => void) => {
     this.listeners.add(listener);
@@ -86,6 +94,11 @@ class TrackPlayerStore {
 
   reset(): void {
     this.state = createDefaultState();
+    this.cachedNowPlaying = EMPTY_NOW_PLAYING;
+    this.cachedNowPlayingIndex = -1;
+    this.cachedNowPlayingTrack = null;
+    this.cachedNowPlayingMetadata = null;
+    this.cachedSequentialOrder = EMPTY_ORDER;
     this.sleepTimerNow = Date.now();
     this.notify();
   }
@@ -247,6 +260,43 @@ class TrackPlayerStore {
   getRepeatModeSnapshot = (): RepeatMode => this.state.repeatMode;
   getSleepTimerSnapshot = (): InternalSleepTimerState | null => this.state.sleepTimer;
   getSleepTimerNowSnapshot = (): number => this.sleepTimerNow;
+  getNowPlayingViewSnapshot = (): NowPlaying => {
+    const index = this.state.nowPlaying;
+    const queue = this.state.queue;
+    if (index < 0 || queue.length === 0) {
+      return EMPTY_NOW_PLAYING;
+    }
+    const currentTrack = queue[index] ?? null;
+    const activeMetadata = this.state.activeMetadata;
+    if (
+      index !== this.cachedNowPlayingIndex ||
+      currentTrack !== this.cachedNowPlayingTrack ||
+      activeMetadata !== this.cachedNowPlayingMetadata
+    ) {
+      this.cachedNowPlayingIndex = index;
+      this.cachedNowPlayingTrack = currentTrack;
+      this.cachedNowPlayingMetadata = activeMetadata;
+      this.cachedNowPlaying = {
+        index,
+        track:
+          currentTrack && activeMetadata ? { ...currentTrack, ...activeMetadata } : currentTrack,
+      };
+    }
+    return this.cachedNowPlaying;
+  };
+  getEffectivePlaybackOrderSnapshot = (): number[] => {
+    if (this.state.shuffleMode) {
+      return this.state.playbackOrder;
+    }
+    const len = this.state.queue.length;
+    if (len === 0) {
+      return EMPTY_ORDER;
+    }
+    if (this.cachedSequentialOrder.length !== len) {
+      this.cachedSequentialOrder = Array.from({ length: len }, (_, i) => i);
+    }
+    return this.cachedSequentialOrder;
+  };
   getAutoplayTrackSnapshot = (): Track | null => this.state.autoplayTrack;
 }
 

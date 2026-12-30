@@ -1,5 +1,4 @@
 import Foundation
-import MediaPlayer
 
 internal class IcyMetadataManager {
   private var lastSignature: String?
@@ -13,28 +12,14 @@ internal class IcyMetadataManager {
     }
     lastSignature = signature
 
-    var merged: Metadata? = nil
-    if updateMetadataFromIcy {
-      merged = Metadata(
+    let merged: Metadata? = updateMetadataFromIcy
+      ? Metadata(
         title: record.title ?? currentMetadata?.title,
         artist: record.artist ?? currentMetadata?.artist,
         album: record.album ?? currentMetadata?.album,
         artwork: record.artwork ?? currentMetadata?.artwork
       )
-      DispatchQueue.main.async {
-        var nowPlaying = MPNowPlayingInfoCenter.default().nowPlayingInfo ?? [String: Any]()
-        if let title = merged?.title {
-          nowPlaying[MPMediaItemPropertyTitle] = title
-        }
-        if let artist = merged?.artist {
-          nowPlaying[MPMediaItemPropertyArtist] = artist
-        }
-        if let album = merged?.album {
-          nowPlaying[MPMediaItemPropertyAlbumTitle] = album
-        }
-        MPNowPlayingInfoCenter.default().nowPlayingInfo = nowPlaying
-      }
-    }
+      : nil
 
     listener?(record, merged)
   }

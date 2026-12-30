@@ -1,6 +1,6 @@
 import type { EventSubscription } from "expo-modules-core";
 
-import type { InternalEventMap, InternalEventName, InternalRemoteEventName } from "./types/events";
+import type { InternalEventMap, InternalEventName } from "./types/events";
 import type {
   AudioMetadata,
   AutoplayTrackRequestedEvent,
@@ -125,6 +125,13 @@ const eventListeners: { [K in Event]: Set<(data: EventPayloadMap[K]) => void> } 
 
 const VALID_REPEAT_MODES = new Set<string>(Object.values(RepeatMode));
 
+type VoidInternalRemoteEventName =
+  | typeof INTERNAL_REMOTE_PLAY
+  | typeof INTERNAL_REMOTE_PAUSE
+  | typeof INTERNAL_REMOTE_NEXT
+  | typeof INTERNAL_REMOTE_PREVIOUS
+  | typeof INTERNAL_REMOTE_STOP;
+
 type VoidPublicEvent =
   | typeof Event.RemotePlay
   | typeof Event.RemotePause
@@ -132,7 +139,7 @@ type VoidPublicEvent =
   | typeof Event.RemotePrevious
   | typeof Event.RemoteStop;
 
-const SIMPLE_REMOTE_EVENTS: readonly (readonly [InternalRemoteEventName, VoidPublicEvent])[] = [
+const SIMPLE_REMOTE_EVENTS: readonly (readonly [VoidInternalRemoteEventName, VoidPublicEvent])[] = [
   [INTERNAL_REMOTE_PLAY, Event.RemotePlay],
   [INTERNAL_REMOTE_PAUSE, Event.RemotePause],
   [INTERNAL_REMOTE_NEXT, Event.RemoteNext],
@@ -378,15 +385,7 @@ function registerInternalListeners(): EventSubscription {
   });
 
   for (const [internalName, publicEvent] of SIMPLE_REMOTE_EVENTS) {
-    if (
-      internalName === INTERNAL_REMOTE_PLAY ||
-      internalName === INTERNAL_REMOTE_PAUSE ||
-      internalName === INTERNAL_REMOTE_NEXT ||
-      internalName === INTERNAL_REMOTE_PREVIOUS ||
-      internalName === INTERNAL_REMOTE_STOP
-    ) {
-      on(internalName, () => emit(publicEvent, undefined));
-    }
+    on(internalName, () => emit(publicEvent, undefined));
   }
   on(INTERNAL_REMOTE_SEEK, (event) => emit(Event.RemoteSeek, event));
   on(INTERNAL_REMOTE_FORWARD, (event) => emit(Event.RemoteForward, event));
@@ -614,11 +613,11 @@ export const TrackPlayer = {
   getSnapshot(): PlaybackSnapshot {
     const queue = store.getQueueSnapshot().map((track) => ({ ...track }));
     const shuffleMode = store.getShuffleModeSnapshot();
-    const rawOrder = store.getPlaybackOrderSnapshot();
+    const rawOrder = store.getEffectivePlaybackOrderSnapshot();
     const playbackOrder =
       queue.length === 0
         ? []
-        : shuffleMode && rawOrder.length === queue.length
+        : rawOrder.length === queue.length
           ? [...rawOrder]
           : queue.map((_, i) => i);
     const rawIndex = store.getNowPlayingSnapshot();
