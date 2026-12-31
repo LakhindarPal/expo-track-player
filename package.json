@@ -33,7 +33,7 @@
     "sleep-timer",
     "track-player"
   ],
-  "homepage": "https://github.com/LakhindarPal/expo-track-player#readme",
+  "homepage": "https://lakhindarpal.github.io/expo-track-player",
   "bugs": {
     "url": "https://github.com/LakhindarPal/expo-track-player/issues"
   },
@@ -79,15 +79,19 @@
     "access": "public"
   },
   "scripts": {
+    "docs": "bun run --cwd docs dev",
+    "docs:build": "bun run --cwd docs build",
+    "docs:tsc": "bun run --cwd docs tsc",
     "build": "bun scripts/build.ts",
     "clean": "bun scripts/clean.ts",
     "lint": "oxlint .",
     "fmt": "oxfmt .",
+    "tsc": "tsc --noEmit",
     "test": "bun scripts/test.ts",
     "prepare": "bun scripts/prepare.ts",
     "open:ios": "bun scripts/open-ios.ts",
     "open:android": "bun scripts/open-android.ts",
-    "prepublishOnly": "bun run prepare"
+    "prepublishOnly": "bun run prepare && bun run docs:build"
   },
   "devDependencies": {
     "@babel/core": "^7.29.21",

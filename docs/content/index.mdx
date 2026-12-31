@@ -1,0 +1,98 @@
+---
+title: Introduction
+description: Modern playback-only audio player for Expo on iOS, Android, and Web.
+---
+
+`expo-track-player` is a playback-only audio module for Expo apps built with Expo Modules, AndroidX Media3 (`ExoPlayer`, `MediaLibraryService`, `DefaultPreloadManager`), iOS `AVQueuePlayer` + `MPNowPlayingInfoCenter`, and HTML5 Audio + Media Session on Web.
+
+## Platform Engines
+
+| Platform    | Engine          | Highlights                                                                                                  |
+| ----------- | --------------- | ----------------------------------------------------------------------------------------------------------- |
+| **Android** | Media3 `1.11.2` | `ExoPlayer`, `DefaultPreloadManager`, `DefaultMediaNotificationProvider`, Android Auto browse tree          |
+| **iOS**     | `AVQueuePlayer` | `MPNowPlayingInfoCenter`, `MPRemoteCommandCenter`, CarPlay, [`AirPlayButton`](/api/functions/AirPlayButton) |
+| **Web**     | HTML5 `<audio>` | Next-track `<audio>` preload promotion, `navigator.mediaSession`, ICY byte deinterleaving                   |
+
+## Installation
+
+```bash
+npx expo install expo-track-player expo-asset
+```
+
+Expo Go is **not** supported because `expo-track-player` includes native Android and iOS code. Rebuild your development build after installing:
+
+```bash
+npx expo run:android
+# or
+npx expo run:ios
+```
+
+## Quick Start
+
+```tsx
+import {
+  Event,
+  RemoteCommand,
+  RepeatMode,
+  TrackPlayer,
+  useIsPlaying,
+  useNowPlaying,
+  useProgress,
+} from "expo-track-player";
+import { useEffect } from "react";
+
+export function useSetupPlayer() {
+  useEffect(() => {
+    TrackPlayer.setup({
+      contentType: "music",
+      pauseOnDisconnect: true,
+      updateMetadataFromIcy: true,
+    }).then(() => {
+      TrackPlayer.setRemoteControls({
+        capabilities: [
+          RemoteCommand.PlayPause,
+          RemoteCommand.Next,
+          RemoteCommand.Previous,
+          RemoteCommand.Stop,
+          RemoteCommand.Seek,
+        ],
+      });
+      TrackPlayer.setQueue([
+        {
+          id: "track-1",
+          uri: "https://example.com/audio.mp3",
+          title: "Track One",
+          artist: "Artist Name",
+          artwork: "https://example.com/cover.jpg",
+        },
+      ]);
+      TrackPlayer.setRepeatMode(RepeatMode.Autoplay);
+      TrackPlayer.play();
+    });
+
+    const sub = TrackPlayer.addEventListener(Event.AutoplayTrackRequested, (event) => {
+      event.setAutoplayTrack({
+        id: "recommended-1",
+        uri: "https://example.com/next.mp3",
+        title: "Recommended Track",
+      });
+    });
+
+    return () => sub.remove();
+  }, []);
+}
+
+export function MiniPlayer() {
+  const isPlaying = useIsPlaying();
+  const { track } = useNowPlaying();
+  const { position, duration } = useProgress();
+  return null;
+}
+```
+
+## Next Steps
+
+- [Getting Started](/guides/getting-started) — Config plugin options and `TrackPlayer.setup()`
+- [Playback & Queue](/guides/playback-and-queue) — Transport controls, queue edits, shuffle, and `RepeatMode`
+- [Autoplay](/guides/autoplay) — Gapless tail recommendations and `useAutoplayTrack()`
+- [API Reference](/api) — Auto-generated reference from TypeScript JSDoc

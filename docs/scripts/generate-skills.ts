@@ -1,0 +1,219 @@
+#!/usr/bin/env bun
+import { $ } from "bun";
+import { rmSync } from "node:fs";
+import path from "node:path";
+
+const docsRoot = path.resolve(import.meta.dir, "..");
+const repoRoot = path.resolve(docsRoot, "..");
+const distPublicDir = path.join(docsRoot, "dist", "public");
+const skillDir = path.join(repoRoot, "skills", "expo-track-player");
+const refsDir = path.join(skillDir, "references");
+const siteBaseUrl = (
+  process.env.SITE_URL || "https://lakhindarpal.github.io/expo-track-player"
+).replace(/\/$/, "");
+
+const API_GROUPS = [
+  { folder: "variables", outFile: "api-controller.md", title: "Controller & Constants" },
+  { folder: "functions", outFile: "api-hooks.md", title: "Hooks & Components" },
+  { folder: "interfaces", outFile: "api-interfaces.md", title: "Interfaces" },
+  { folder: "type-aliases", outFile: "api-types.md", title: "Types" },
+] as const;
+
+const groupByFolder = new Map<string, string>(API_GROUPS.map((g) => [g.folder, g.outFile]));
+
+function mapDocsRouteToFlatRef(routePath: string): string | null {
+  const cleanPath = routePath.replace(/\.md$/, "");
+  if (cleanPath === "/api") {
+    return "./api-controller.md";
+  }
+  if (cleanPath.startsWith("/guides/")) {
+    const slug = cleanPath.slice("/guides/".length);
+    return `./${slug}.md`;
+  }
+  if (cleanPath.startsWith("/api/")) {
+    const parts = cleanPath.slice("/api/".length).split("/");
+    if (parts.length >= 2 && parts[0] && parts[1]) {
+      const targetFile = groupByFolder.get(parts[0]);
+      if (targetFile) {
+        return `./${targetFile}#${parts[1].toLowerCase()}`;
+      }
+    }
+  }
+  return null;
+}
+
+function cleanMarkdown(raw: string, demoteHeadings = false): string {
+  const lines = raw.replace(/\r\n/g, "\n").split("\n");
+  if (lines[0]) {
+    // Strip canonical URL suffix Fumapress appends to H1 lines
+    lines[0] = lines[0].replace(/^(# .+?)\s+\(https?:\/\/[^)]+\)$/, "$1");
+  }
+
+  let inFence = false;
+  const processed = lines.map((line) => {
+    if (line.trimStart().startsWith("```")) {
+      inFence = !inFence;
+      return line;
+    }
+    if (inFence) {
+      return line;
+    }
+    let out = line.replace(/^(#{1,6}\s+.+?)\s+\[#[^\]\n]+\]$/, "$1");
+    out = out.replace(/<a id="[^"]+"><\/a>\s*/g, "");
+    if (demoteHeadings && /^#{1,5}\s/.test(out)) {
+      out = `#${out}`;
+    }
+    return out;
+  });
+
+  let body = processed.join("\n");
+  body = body.replace(/\]\((\/[^)\s#]*)(#[^)\s]*)?\)/g, (match, routePath: string, hash = "") => {
+    if (routePath === "/") {
+      return `](../SKILL.md${hash})`;
+    }
+    const target = mapDocsRouteToFlatRef(routePath);
+    if (!target) {
+      return match;
+    }
+    return `](${routePath.startsWith("/guides/") ? `${target}${hash}` : target})`;
+  });
+
+  return body.trimEnd();
+}
+
+rmSync(refsDir, { recursive: true, force: true });
+
+const guideFiles = await Array.fromAsync(new Bun.Glob("guides/*.md").scan({ cwd: distPublicDir }));
+
+const guideWrites = guideFiles.map(async (rel) => {
+  const raw = await Bun.file(path.join(distPublicDir, rel)).text();
+  const outName = path.basename(rel);
+  await Bun.write(path.join(refsDir, outName), `${cleanMarkdown(raw, false)}\n`);
+});
+
+const apiGroupWrites = API_GROUPS.map(async ({ folder, outFile, title }) => {
+  const symbolFiles = (
+    await Array.fromAsync(new Bun.Glob(`api/${folder}/*.md`).scan({ cwd: distPublicDir }))
+  ).sort();
+  const sections = await Promise.all(
+    symbolFiles.map(async (rel) => {
+      const raw = await Bun.file(path.join(distPublicDir, rel)).text();
+      return cleanMarkdown(raw, true);
+    }),
+  );
+  const content = `# ${title}\n\n${sections.join("\n\n---\n\n")}\n`;
+  await Bun.write(path.join(refsDir, outFile), content);
+  const symbols = symbolFiles.map((rel) => path.basename(rel, ".md"));
+  return { outFile, title, symbols };
+});
+
+const [, apiGroupSummaries] = await Promise.all([
+  Promise.all(guideWrites),
+  Promise.all(apiGroupWrites),
+]);
+
+const llmsTxt = await Bun.file(path.join(distPublicDir, "llms.txt")).text();
+const escapedBase = siteBaseUrl.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+const guideIndexLines = llmsTxt
+  .replace(/\r\n/g, "\n")
+  .split("\n")
+  .filter((line) => line.includes("/guides/"))
+  .map((line) =>
+    line
+      .trim()
+      .replace(new RegExp(`\\(${escapedBase}/guides/([^)]+)\\)`, "g"), "(./references/$1)"),
+  );
+
+const apiIndexLines = apiGroupSummaries.map(
+  ({ outFile, title, symbols }) => `- [${title}](./references/${outFile}): ${symbols.join(", ")}`,
+);
+
+const skillMd = `---
+name: expo-track-player
+description: >-
+  Use this skill when integrating, configuring, or debugging audio playback with
+  expo-track-player in Expo apps (iOS, Android, Web) — including setup, queues,
+  shuffle and playbackOrder, RepeatMode.Autoplay, Event.TrackSourceRequested
+  (lazy/expiring URLs), remote controls, ICY live-stream metadata, Android
+  Auto/CarPlay browse trees, AirPlayButton, sleep timers, and React hooks.
+license: MIT
+---
+
+<!-- AUTO-GENERATED by docs/scripts/generate-skills.ts from docs/dist/public. Do not edit manually. -->
+
+# expo-track-player
+
+Playback-only audio module for Expo built on Expo Modules:
+
+- **Android:** Media3 \`1.11.2\` (\`ExoPlayer\`, \`MediaLibraryService\`, \`DefaultPreloadManager\`)
+- **iOS:** \`AVQueuePlayer\` + \`MPNowPlayingInfoCenter\` + CarPlay (iOS 16.4+)
+- **Web:** HTML5 \`<audio>\` (preload swap) + \`navigator.mediaSession\`
+
+Docs & full source: ${siteBaseUrl}
+
+## Do Not Confuse with \`react-native-track-player\`
+
+| Avoid (RNTP) | Use (\`expo-track-player\`) |
+| --- | --- |
+| \`TrackPlayer.setupPlayer()\` | \`TrackPlayer.setup(options?)\` |
+| \`TrackPlayer.registerPlaybackService()\` | Not needed (configured via Expo config plugin) |
+| \`TrackPlayer.getActiveTrack()\` | \`useNowPlaying()\` or \`Event.TrackChanged\` |
+| \`Capability.Play\`, \`Capability.SkipToNext\` | \`RemoteCommand.PlayPause\`, \`RemoteCommand.Next\`, etc. |
+| \`State.Playing\` / \`usePlaybackState().state\` | \`useIsPlaying()\` (boolean) + \`usePlaybackState()\` (\`PlaybackState\` string) |
+| \`useTrackPlayerEvents()\` | \`TrackPlayer.addEventListener(Event.*, cb)\` in \`useEffect\` |
+| \`track.url\` | \`track.uri\` |
+
+## Quick Start
+
+\`\`\`tsx
+import {
+  Event,
+  RemoteCommand,
+  TrackPlayer,
+  useIsPlaying,
+  useNowPlaying,
+  useProgress,
+} from "expo-track-player";
+import { useEffect } from "react";
+
+export function usePlayer() {
+  useEffect(() => {
+    const sub = TrackPlayer.addEventListener(Event.PlaybackError, (err) => {
+      console.warn(err.code, err.message);
+    });
+    TrackPlayer.setup({ contentType: "music", pauseOnDisconnect: true }).then(() => {
+      TrackPlayer.setRemoteControls({
+        capabilities: [RemoteCommand.PlayPause, RemoteCommand.Next, RemoteCommand.Previous, RemoteCommand.Seek],
+      });
+      TrackPlayer.setQueue([{ id: "1", uri: "https://example.com/song.mp3", title: "Song" }], {
+        startPlaying: true,
+      });
+    });
+    return () => sub.remove();
+  }, []);
+}
+\`\`\`
+
+## Agent Guardrails
+
+- **Install both packages:** \`npx expo install expo-track-player expo-asset\` (Expo Go is **not** supported; rebuild dev client after config plugin changes).
+- **Never call internal bridge methods on \`TrackPlayer\`:** \`setAutoplayTrack\`, \`resolveTrackSource\`, and \`setTrackSourceListenerEnabled\` are internal. Use \`event.setAutoplayTrack(...)\` in \`Event.AutoplayTrackRequested\` and \`event.resolve(...)\` in \`Event.TrackSourceRequested\`.
+- **Canonical indices:** \`skipTo(index)\` and \`useNowPlaying().index\` always use canonical queue indices; \`removeTracks(from, to)\` and \`replaceTracks(from, to, tracks)\` use half-open ranges \`[from, to)\`.
+- **Audible state:** \`PlaybackState.Buffering\` covers both initial load and rebuffering; use \`useIsPlaying()\` / \`Event.IsPlayingChanged\` for active audio output.
+- **Asset resolution:** Static \`require(...)\` numbers are automatically resolved for \`uri\` and \`artwork\` across queue methods, \`setAutoplayTrack\`, \`event.resolve\`, \`updateMetadata\`, and \`setBrowseTree\`.
+
+## Reference Index
+
+All references live directly under \`./references/\` (read only the files you need):
+
+### Guides
+
+${guideIndexLines.join("\n")}
+
+### API Reference
+
+${apiIndexLines.join("\n")}
+`;
+
+await Bun.write(path.join(skillDir, "SKILL.md"), skillMd);
+await $`bunx oxfmt ${skillDir}`.cwd(repoRoot);

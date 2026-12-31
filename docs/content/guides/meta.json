@@ -1,0 +1,14 @@
+{
+  "title": "Guides",
+  "pages": [
+    "getting-started",
+    "playback-and-queue",
+    "autoplay",
+    "sleep-timer",
+    "dynamic-sources",
+    "snapshots",
+    "remote-controls-and-cars",
+    "live-streams-and-icy",
+    "web"
+  ]
+}

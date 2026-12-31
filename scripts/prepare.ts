@@ -13,11 +13,9 @@ function runTsc(args: string[] = []) {
   }
 }
 
-// Clean and build main package
 rmSync(path.join(process.cwd(), "build"), { recursive: true, force: true });
 runTsc();
 
-// Clean and build any existing subtargets
 for (const target of SUBTARGETS) {
   const targetDir = path.join(process.cwd(), target);
   if (existsSync(path.join(targetDir, "tsconfig.json"))) {

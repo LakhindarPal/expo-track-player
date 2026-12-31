@@ -38,12 +38,18 @@ android/keystores/debug.keystore
 # Node / Build / Coverage
 node_modules/
 build/
+dist/
 coverage/
 *.tsbuildinfo
 *.tgz
 npm-debug.log*
 yarn-debug.log*
 yarn-error.log*
+
+# Docs
+docs/.source/
+docs/content/api/
+docs/src/pages.gen.ts
 
 # Expo
 .expo/
