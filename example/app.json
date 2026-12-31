@@ -2,10 +2,10 @@
   "expo": {
     "name": "expo-track-player-example",
     "slug": "expo-track-player-example",
-    "version": "0.0.1",
+    "version": "0.1.1",
     "orientation": "portrait",
     "icon": "./assets/icon.png",
-    "userInterfaceStyle": "light",
+    "userInterfaceStyle": "automatic",
     "ios": {
       "supportsTablet": true,
       "bundleIdentifier": "expo.modules.trackplayer.example"
@@ -24,6 +24,9 @@
       "favicon": "./assets/favicon.png",
       "bundler": "metro"
     },
-    "plugins": ["expo-image", "../app.plugin.js"]
+    "plugins": ["expo-image", "../app.plugin.js", "expo-asset"],
+    "experiments": {
+      "reactCompiler": true
+    }
   }
 }

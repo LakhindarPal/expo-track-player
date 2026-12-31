@@ -1,10 +1,11 @@
-import { Button, Column, Host, RNHostView, Row, ScrollView, Spacer, Text } from "@expo/ui";
+import { Host, RNHostView } from "@expo/ui";
+import SegmentedControl from "@expo/ui/community/segmented-control";
+import * as SystemUI from "expo-system-ui";
 import {
   AirPlayButton,
   Event,
   IcyMetadataEvent,
   RemoteCommand,
-  Track,
   TrackPlayer,
   useActualQueue,
   useIsPlaying,
@@ -18,21 +19,17 @@ import {
   useSleepTimer,
   useVolume,
 } from "expo-track-player";
-import { useEffect, useState } from "react";
-import { Platform } from "react-native";
+import { useCallback, useEffect, useState } from "react";
+import { Platform, StatusBar, StyleSheet, Text, View } from "react-native";
 import { SafeAreaProvider, SafeAreaView } from "react-native-safe-area-context";
 
-import { albums } from "./assets/data/albums";
-import { localTracks } from "./assets/data/local";
-import { radioStations } from "./assets/data/radio";
-import { remoteTracks } from "./assets/data/remote";
-import { AppIcon, ArtworkThumb, ICONS } from "./components/icons";
+import { REMOTE_TRACKS } from "./assets/data/library";
 import { PlayerControls } from "./components/PlayerControls";
-import { QueueSheet } from "./components/QueueSheet";
+import { SongListView } from "./components/SongListView";
 import { TestActionsPanel } from "./components/TestActionsPanel";
+import { useTheme } from "./components/theme";
 
-const ALBUM_TRACKS: Track[][] = [remoteTracks[0], remoteTracks[1], localTracks, radioStations];
-const FALLBACK_ARTWORK = albums[1].artwork;
+const TABS = ["Player", "Songs"];
 
 export default function App() {
   const state = usePlaybackState();
@@ -47,11 +44,18 @@ export default function App() {
   const isShuffle = useShuffleMode();
   const sleepTimer = useSleepTimer();
 
-  const [isQueueOpen, setIsQueueOpen] = useState(false);
-  const [queueType, setQueueType] = useState<"actual" | "playback">("actual");
+  const { isDark, colorScheme, colors } = useTheme();
+  const [selectedTab, setSelectedTab] = useState(0);
   const [icyMetadata, setIcyMetadata] = useState<IcyMetadataEvent | null>(null);
 
-  const addLog = (msg: string) => console.log(`[${new Date().toLocaleTimeString()}] ${msg}`);
+  useEffect(() => {
+    SystemUI.setBackgroundColorAsync(colors.bg).catch(() => {});
+  }, [colors.bg]);
+
+  const addLog = useCallback(
+    (msg: string) => console.log(`[${new Date().toLocaleTimeString()}] ${msg}`),
+    [],
+  );
 
   useEffect(() => {
     TrackPlayer.setup({
@@ -85,6 +89,7 @@ export default function App() {
         addLog(`isPlaying: ${e.isPlaying}`),
       ),
       TrackPlayer.addEventListener(Event.TrackChanged, (e) => {
+        // Avoid wiping ICY metadata that arrived immediately before TrackChanged.
         if (Date.now() - lastIcyAt > 500) {
           setIcyMetadata(null);
         }
@@ -128,9 +133,8 @@ export default function App() {
         setIcyMetadata(e);
       }),
       TrackPlayer.addEventListener(Event.AutoplayTrackRequested, (event) => {
-        const pool = [...remoteTracks[0], ...remoteTracks[1]];
         const existingUris = new Set(event.queue.map((t) => String(t.uri)));
-        const candidate = pool.find((t) => !existingUris.has(String(t.uri))) ?? null;
+        const candidate = REMOTE_TRACKS.find((t) => !existingUris.has(String(t.uri))) ?? null;
         addLog(
           `Autoplay requested after "${event.lastTrack?.title ?? "unknown"}" -> ${candidate?.title ?? "none"}`,
         );
@@ -141,10 +145,11 @@ export default function App() {
         addLog(
           `Source requested for "${event.track.title ?? event.track.id}" [index=${event.index}, reason=${event.reason}]${reasonInfo}`,
         );
-        const targetUri =
-          typeof event.track.extras?.resolvedUri === "string"
-            ? event.track.extras.resolvedUri
-            : remoteTracks[0][0].uri;
+        const targetUri = event.track.extras?.resolvedUri;
+        if (typeof targetUri !== "string") {
+          event.resolve(null);
+          return;
+        }
         const timer = setTimeout(() => {
           pendingSourceTimers.delete(timer);
           if (!active) {
@@ -163,139 +168,124 @@ export default function App() {
       pendingSourceTimers.clear();
       subs.forEach((s) => s.remove());
     };
-  }, []);
+  }, [addLog]);
 
   return (
     <SafeAreaProvider>
+      <StatusBar barStyle={isDark ? "light-content" : "dark-content"} />
       <SafeAreaView
         edges={["top", "bottom", "left", "right"]}
-        style={{ flex: 1, backgroundColor: "#F8FAFC" }}
+        style={[styles.safeArea, { backgroundColor: colors.bg }]}
       >
-        <Host seedColor="#4F46E5" style={{ flex: 1 }}>
-          <ScrollView direction="vertical" showsIndicators={false}>
-            <Column
-              spacing={16}
-              style={{ paddingHorizontal: 16, paddingTop: 12, paddingBottom: 28 }}
-            >
-              <Row alignment="center">
-                <Column spacing={2}>
-                  <Text textStyle={{ fontSize: 24, fontWeight: "bold", color: "#0F172A" }}>
-                    Expo Track Player
-                  </Text>
-                  <Text textStyle={{ fontSize: 12, color: "#64748B" }}>
-                    {`${state.toUpperCase()} · ${isPlaying ? "Playing" : "Paused"} · ${actualQueue.length} in queue`}
-                  </Text>
-                </Column>
-                <Spacer />
-                {Platform.OS === "ios" && (
-                  <RNHostView matchContents>
-                    <AirPlayButton style={{ width: 36, height: 36 }} />
-                  </RNHostView>
-                )}
-              </Row>
+        <View style={styles.container}>
+          <View style={styles.header}>
+            <View style={styles.headerText}>
+              <Text style={[styles.headerTitle, { color: colors.text }]}>Expo Track Player</Text>
+              <Text style={[styles.headerSubtitle, { color: colors.textMuted }]}>
+                {`${state.toUpperCase()} · ${isPlaying ? "Playing" : "Paused"} · ${actualQueue.length} in queue`}
+              </Text>
+            </View>
+            {Platform.OS === "ios" && (
+              <Host matchContents colorScheme={colorScheme} seedColor={colors.accent}>
+                <RNHostView matchContents>
+                  <AirPlayButton style={{ width: 36, height: 36 }} />
+                </RNHostView>
+              </Host>
+            )}
+          </View>
 
-              <Column spacing={10}>
-                <Text textStyle={{ fontSize: 13, fontWeight: "600", color: "#475569" }}>
-                  Library
-                </Text>
-                <ScrollView direction="horizontal" showsIndicators={false}>
-                  <Row spacing={12}>
-                    {albums.map((album, i) => (
-                      <Column
-                        key={album.title}
-                        spacing={8}
-                        style={{
-                          backgroundColor: "#FFFFFF",
-                          padding: 10,
-                          borderRadius: 16,
-                          borderColor: "#E2E8F0",
-                          borderWidth: 1,
-                          width: 156,
-                        }}
-                      >
-                        <ArtworkThumb
-                          url={"artwork" in album ? album.artwork : FALLBACK_ARTWORK}
-                          size={136}
-                          radius={12}
-                        />
-                        <Column spacing={2}>
-                          <Text
-                            numberOfLines={1}
-                            textStyle={{ fontWeight: "600", fontSize: 14, color: "#0F172A" }}
-                          >
-                            {album.title}
-                          </Text>
-                          <Text numberOfLines={1} textStyle={{ color: "#64748B", fontSize: 12 }}>
-                            {album.artist}
-                          </Text>
-                        </Column>
-                        <Row spacing={8} alignment="center">
-                          <Button
-                            onPress={() => {
-                              TrackPlayer.setQueue(ALBUM_TRACKS[i] ?? [], { startPlaying: true });
-                              addLog(`Playing Album ${i + 1}`);
-                            }}
-                          >
-                            <AppIcon icon={ICONS.play} size={16} color="#FFFFFF" />
-                          </Button>
-                          <Spacer />
-                          <Button
-                            variant="outlined"
-                            onPress={() => {
-                              TrackPlayer.addTracks(ALBUM_TRACKS[i] ?? []);
-                              addLog(`Appended Album ${i + 1} tracks`);
-                            }}
-                          >
-                            <AppIcon icon={ICONS.add} size={16} color="#4F46E5" />
-                          </Button>
-                        </Row>
-                      </Column>
-                    ))}
-                  </Row>
-                </ScrollView>
-              </Column>
+          <View style={styles.segmentWrapper}>
+            <SegmentedControl
+              values={TABS}
+              selectedIndex={selectedTab}
+              appearance={colorScheme}
+              tintColor={colors.accentSoft}
+              onChange={(e) => setSelectedTab(e.nativeEvent.selectedSegmentIndex)}
+            />
+          </View>
 
-              <PlayerControls
-                state={state}
-                isPlaying={isPlaying}
-                currentTrack={nowPlaying.track}
-                fallbackArtwork={FALLBACK_ARTWORK}
-                icyMetadata={icyMetadata}
-                position={position}
-                duration={duration}
-                volume={volume}
-                speed={speed}
-                repeatMode={repeatMode}
+          <View style={styles.contentArea}>
+            {selectedTab === 0 ? (
+              <View style={styles.playerStack}>
+                <PlayerControls
+                  state={state}
+                  isPlaying={isPlaying}
+                  currentTrack={nowPlaying.track}
+                  icyMetadata={icyMetadata}
+                  position={position}
+                  duration={duration}
+                  volume={volume}
+                  speed={speed}
+                  repeatMode={repeatMode}
+                  isShuffle={isShuffle}
+                  sleepTimer={sleepTimer}
+                  onLog={addLog}
+                />
+                <TestActionsPanel
+                  queueLength={actualQueue.length}
+                  remoteTracks={REMOTE_TRACKS}
+                  onLog={addLog}
+                />
+              </View>
+            ) : (
+              <SongListView
+                actualQueue={actualQueue}
+                playbackOrder={playbackOrder}
+                activeIndex={nowPlaying.index}
                 isShuffle={isShuffle}
-                queueCount={actualQueue.length}
-                onOpenQueue={(type) => {
-                  setQueueType(type);
-                  setIsQueueOpen(true);
-                }}
-              />
-
-              <TestActionsPanel
-                queueLength={actualQueue.length}
-                sleepTimer={sleepTimer}
-                remoteTracks={remoteTracks[0]}
+                onPlayStarted={() => setSelectedTab(0)}
                 onLog={addLog}
               />
-            </Column>
-          </ScrollView>
-
-          <QueueSheet
-            isOpen={isQueueOpen}
-            queueType={queueType}
-            actualQueue={actualQueue}
-            playbackOrder={playbackOrder}
-            activeIndex={nowPlaying.index}
-            isShuffle={isShuffle}
-            fallbackArtwork={FALLBACK_ARTWORK}
-            onDismiss={() => setIsQueueOpen(false)}
-            onLog={addLog}
-          />
-        </Host>
+            )}
+          </View>
+        </View>
       </SafeAreaView>
     </SafeAreaProvider>
   );
 }
+
+const styles = StyleSheet.create({
+  safeArea: {
+    flex: 1,
+  },
+  container: {
+    flex: 1,
+    width: "100%",
+    maxWidth: 640,
+    alignSelf: "center",
+  },
+  header: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    paddingHorizontal: 16,
+    paddingTop: 8,
+    paddingBottom: 4,
+  },
+  headerText: {
+    gap: 2,
+    flex: 1,
+  },
+  headerTitle: {
+    fontSize: 22,
+    fontWeight: "700",
+    color: "#0F172A",
+  },
+  headerSubtitle: {
+    fontSize: 12,
+    color: "#64748B",
+  },
+  segmentWrapper: {
+    paddingHorizontal: 16,
+    paddingVertical: 6,
+  },
+  contentArea: {
+    flex: 1,
+    paddingHorizontal: 16,
+    paddingTop: 4,
+  },
+  playerStack: {
+    flex: 1,
+    gap: 10,
+  },
+});
