@@ -64,6 +64,51 @@ function stripRedundantDefaultColumn(markdown: string): string {
   return out.join("\n");
 }
 
+function extractDescription(markdownBody: string, title: string): string {
+  const lines = markdownBody.replace(/\r\n/g, "\n").split("\n");
+  const paragraph: string[] = [];
+  let inFence = false;
+
+  for (const rawLine of lines) {
+    const line = rawLine.trim();
+    if (line.startsWith("```")) {
+      inFence = !inFence;
+      continue;
+    }
+    if (inFence) {
+      continue;
+    }
+    if (!line) {
+      if (paragraph.length > 0) {
+        break;
+      }
+      continue;
+    }
+    if (line.startsWith("#") || line.startsWith("|")) {
+      if (paragraph.length > 0) {
+        break;
+      }
+      continue;
+    }
+    paragraph.push(line);
+  }
+
+  const cleaned = paragraph
+    .join(" ")
+    .replace(/\[([^\]]+)\]\([^)]+\)/g, "$1")
+    .replace(/`([^`]+)`/g, "$1")
+    .replace(/\s+/g, " ")
+    .trim();
+
+  if (!cleaned) {
+    return `TypeScript API reference for ${title} in expo-track-player.`;
+  }
+  if (cleaned.length <= 160) {
+    return cleaned;
+  }
+  return `${cleaned.slice(0, 157).replace(/\s+\S*$/, "")}...`;
+}
+
 await Promise.all(
   mdFiles.map(async (full) => {
     let content = await Bun.file(full).text();
@@ -71,9 +116,16 @@ await Promise.all(
     content = content.replace(/\]\(\/api\/([^)#]+)\.md(#[^)]*)?\)/g, "](/api/$1$2)");
     content = stripRedundantDefaultColumn(content);
 
-    if (!content.startsWith("---\n")) {
-      const title = path.basename(full, ".md");
-      content = `---\ntitle: ${JSON.stringify(title)}\n---\n\n${content}`;
+    const title = path.basename(full, ".md");
+    const fmMatch = content.match(/^---\n([\s\S]*?)\n---\n\n?/);
+    const body = fmMatch ? content.slice(fmMatch[0].length) : content;
+
+    if (!fmMatch) {
+      const description = extractDescription(body, title);
+      content = `---\ntitle: ${JSON.stringify(title)}\ndescription: ${JSON.stringify(description)}\n---\n\n${body}`;
+    } else if (!/^description:/m.test(fmMatch[1] ?? "")) {
+      const description = extractDescription(body, title);
+      content = `---\n${fmMatch[1]}\ndescription: ${JSON.stringify(description)}\n---\n\n${body}`;
     }
 
     await Bun.write(full, content);
