@@ -14,10 +14,6 @@ internal sealed class SleepTimerState {
     abstract fun toEventMap(): Map<String, Any>
 }
 
-internal sealed interface RemotePlayerEvent {
-    val asTrackPlayerEvent: TrackPlayerEvent
-}
-
 internal sealed class TrackPlayerEvent(val eventName: String) {
     abstract fun toPayload(): Map<String, Any?>
 
@@ -34,14 +30,9 @@ internal sealed class TrackPlayerEvent(val eventName: String) {
             )
     }
 
-    data class PlaybackStateChanged(
-        val state: PlaybackStateValue,
-        val error: String? = null,
-    ) : TrackPlayerEvent(EVENT_PLAYBACK_STATE_CHANGED) {
-        override fun toPayload(): Map<String, Any?> = buildMap {
-            put("state", state.value)
-            if (error != null) put("error", error)
-        }
+    data class PlaybackStateChanged(val state: PlaybackStateValue) :
+        TrackPlayerEvent(EVENT_PLAYBACK_STATE_CHANGED) {
+        override fun toPayload(): Map<String, Any?> = mapOf("state" to state.value)
     }
 
     data class IsPlayingChanged(val isPlaying: Boolean) :
@@ -170,62 +161,39 @@ internal sealed class TrackPlayerEvent(val eventName: String) {
         }
     }
 
-    data object RemotePlay : TrackPlayerEvent(EVENT_REMOTE_PLAY), RemotePlayerEvent {
-        override val asTrackPlayerEvent: TrackPlayerEvent
-            get() = this
-
+    data object RemotePlay : TrackPlayerEvent(EVENT_REMOTE_PLAY) {
         override fun toPayload(): Map<String, Any?> = emptyMap()
     }
 
-    data object RemotePause : TrackPlayerEvent(EVENT_REMOTE_PAUSE), RemotePlayerEvent {
-        override val asTrackPlayerEvent: TrackPlayerEvent
-            get() = this
-
+    data object RemotePause : TrackPlayerEvent(EVENT_REMOTE_PAUSE) {
         override fun toPayload(): Map<String, Any?> = emptyMap()
     }
 
-    data object RemoteNext : TrackPlayerEvent(EVENT_REMOTE_NEXT), RemotePlayerEvent {
-        override val asTrackPlayerEvent: TrackPlayerEvent
-            get() = this
-
+    data object RemoteNext : TrackPlayerEvent(EVENT_REMOTE_NEXT) {
         override fun toPayload(): Map<String, Any?> = emptyMap()
     }
 
-    data object RemotePrevious : TrackPlayerEvent(EVENT_REMOTE_PREVIOUS), RemotePlayerEvent {
-        override val asTrackPlayerEvent: TrackPlayerEvent
-            get() = this
-
+    data object RemotePrevious : TrackPlayerEvent(EVENT_REMOTE_PREVIOUS) {
         override fun toPayload(): Map<String, Any?> = emptyMap()
     }
 
-    data class RemoteSeek(val position: Double) :
-        TrackPlayerEvent(EVENT_REMOTE_SEEK), RemotePlayerEvent {
-        override val asTrackPlayerEvent: TrackPlayerEvent
-            get() = this
-
+    data class RemoteSeek(val position: Double) : TrackPlayerEvent(EVENT_REMOTE_SEEK) {
         override fun toPayload(): Map<String, Any?> = mapOf("position" to position)
     }
 
-    data class RemoteForward(val interval: Double) :
-        TrackPlayerEvent(EVENT_REMOTE_FORWARD), RemotePlayerEvent {
-        override val asTrackPlayerEvent: TrackPlayerEvent
-            get() = this
-
+    data class RemoteForward(val interval: Double) : TrackPlayerEvent(EVENT_REMOTE_FORWARD) {
         override fun toPayload(): Map<String, Any?> = mapOf("interval" to interval)
     }
 
-    data class RemoteBackward(val interval: Double) :
-        TrackPlayerEvent(EVENT_REMOTE_BACKWARD), RemotePlayerEvent {
-        override val asTrackPlayerEvent: TrackPlayerEvent
-            get() = this
-
+    data class RemoteBackward(val interval: Double) : TrackPlayerEvent(EVENT_REMOTE_BACKWARD) {
         override fun toPayload(): Map<String, Any?> = mapOf("interval" to interval)
     }
 
-    data object RemoteStop : TrackPlayerEvent(EVENT_REMOTE_STOP), RemotePlayerEvent {
-        override val asTrackPlayerEvent: TrackPlayerEvent
-            get() = this
+    data object RemoteStop : TrackPlayerEvent(EVENT_REMOTE_STOP) {
+        override fun toPayload(): Map<String, Any?> = emptyMap()
+    }
 
+    data object RemoteFavorite : TrackPlayerEvent(EVENT_REMOTE_FAVORITE) {
         override fun toPayload(): Map<String, Any?> = emptyMap()
     }
 
@@ -256,6 +224,7 @@ internal sealed class TrackPlayerEvent(val eventName: String) {
         const val EVENT_REMOTE_FORWARD = "remoteForward"
         const val EVENT_REMOTE_BACKWARD = "remoteBackward"
         const val EVENT_REMOTE_STOP = "remoteStop"
+        const val EVENT_REMOTE_FAVORITE = "remoteFavorite"
 
         val ALL_EVENT_NAMES: Array<String> =
             arrayOf(
@@ -285,6 +254,7 @@ internal sealed class TrackPlayerEvent(val eventName: String) {
                 EVENT_REMOTE_FORWARD,
                 EVENT_REMOTE_BACKWARD,
                 EVENT_REMOTE_STOP,
+                EVENT_REMOTE_FAVORITE,
             )
     }
 }

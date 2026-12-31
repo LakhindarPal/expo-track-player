@@ -1,32 +1,29 @@
 import AVFoundation
-import ExpoModulesCore
 
 extension ExpoTrackPlayerModule {
   func setupInterruptionHandling() {
+    let center = NotificationCenter.default
     let session = AVAudioSession.sharedInstance()
-    NotificationCenter.default.addObserver(
-      self,
-      selector: #selector(handleAudioSessionInterruption(_:)),
-      name: AVAudioSession.interruptionNotification,
-      object: session
+    notificationTokens.append(
+      center.addObserver(forName: AVAudioSession.interruptionNotification, object: session, queue: .main) { [weak self] notification in
+        self?.handleAudioSessionInterruption(notification)
+      }
     )
-    NotificationCenter.default.addObserver(
-      self,
-      selector: #selector(handleAudioSessionRouteChange(_:)),
-      name: AVAudioSession.routeChangeNotification,
-      object: session
+    notificationTokens.append(
+      center.addObserver(forName: AVAudioSession.routeChangeNotification, object: session, queue: .main) { [weak self] notification in
+        self?.handleAudioSessionRouteChange(notification)
+      }
     )
     #if os(iOS)
-    NotificationCenter.default.addObserver(
-      self,
-      selector: #selector(handleMediaServicesReset(_:)),
-      name: AVAudioSession.mediaServicesWereResetNotification,
-      object: session
+    notificationTokens.append(
+      center.addObserver(forName: AVAudioSession.mediaServicesWereResetNotification, object: session, queue: .main) { [weak self] _ in
+        self?.handleMediaServicesReset()
+      }
     )
     #endif
   }
 
-  @objc func handleAudioSessionInterruption(_ notification: Notification) {
+  func handleAudioSessionInterruption(_ notification: Notification) {
     guard let userInfo = notification.userInfo,
           let interruptionTypeRaw = userInfo[AVAudioSessionInterruptionTypeKey] as? UInt,
           let interruptionType = AVAudioSession.InterruptionType(rawValue: interruptionTypeRaw) else {
@@ -45,31 +42,39 @@ extension ExpoTrackPlayerModule {
   }
 
   func handleInterruptionBegan() {
-    interruptedPlayers.removeAll()
-    playerVolumes.removeAll()
+    wasInterrupted = false
+    preInterruptionVolume = nil
 
-    guard let playlist = singletonPlaylist, playlist.isPlaying else { return }
-    interruptedPlayers.insert("playlist")
+    guard let playlist = singletonPlaylist, playlist.shouldPreservePlayback else { return }
+    wasInterrupted = true
     if audioMixing == .mix {
-      playerVolumes["playlist"] = playlist.volume
-      playlist.volume *= 0.5
+      preInterruptionVolume = playlist.volume
+      playlist.setTransientDuckVolume(playlist.volume * 0.5)
     } else {
       playlist.pause()
     }
   }
 
   func handleInterruptionEnded(with options: AVAudioSession.InterruptionOptions) {
-    do {
-      try AVAudioSession.sharedInstance().setActive(true)
-      if options.contains(.shouldResume) {
-        resumeInterruptedPlayers()
+    let hadInterrupted = wasInterrupted
+    let originalVolume = preInterruptionVolume
+    wasInterrupted = false
+    preInterruptionVolume = nil
+
+    guard let playlist = singletonPlaylist, hadInterrupted else { return }
+    if let originalVolume {
+      playlist.setTransientDuckVolume(originalVolume)
+    } else if options.contains(.shouldResume) {
+      do {
+        try AVAudioSession.sharedInstance().setActive(true)
+        playlist.resumePlayback()
+      } catch {
+        // Session reactivation can fail if another higher-priority session owns audio.
       }
-    } catch {
-      // Session reactivation can fail if another higher-priority session owns audio.
     }
   }
 
-  @objc func handleAudioSessionRouteChange(_ notification: Notification) {
+  func handleAudioSessionRouteChange(_ notification: Notification) {
     guard let userInfo = notification.userInfo,
           let reasonRaw = userInfo[AVAudioSessionRouteChangeReasonKey] as? UInt,
           let reason = AVAudioSession.RouteChangeReason(rawValue: reasonRaw) else {
@@ -84,24 +89,13 @@ extension ExpoTrackPlayerModule {
   }
 
   #if os(iOS)
-  @objc func handleMediaServicesReset(_ notification: Notification) {
+  func handleMediaServicesReset() {
+    configureAudioSession()
     try? AVAudioSession.sharedInstance().setActive(true)
     if let playlist = singletonPlaylist {
-      playlist.wasPlaying = playlist.isPlaying
+      playlist.wasPlaying = playlist.shouldPreservePlayback
       playlist.handleMediaServicesReset()
     }
   }
   #endif
-
-  func resumeInterruptedPlayers() {
-    if let playlist = singletonPlaylist, interruptedPlayers.contains("playlist") {
-      if let originalVolume = playerVolumes["playlist"] {
-        playlist.volume = originalVolume
-      } else {
-        playlist.resumePlayback()
-      }
-    }
-    interruptedPlayers.removeAll()
-    playerVolumes.removeAll()
-  }
 }

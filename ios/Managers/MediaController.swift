@@ -1,82 +1,61 @@
 import MediaPlayer
 import AVFoundation
-import ExpoModulesCore
-
-protocol LockScreenPlayable: AnyObject {
-  var id: String { get }
-  var isActiveForLockScreen: Bool { get set }
-  var metadata: Metadata? { get set }
-  var lockScreenPlayer: AVPlayer { get }
-  var duration: Double { get }
-  var currentTime: Double { get }
-  var isPlaying: Bool { get }
-  var currentRate: Float { get }
-  var isLive: Bool { get }
-  var supportsNextTrack: Bool { get }
-  var supportsPreviousTrack: Bool { get }
-
-  func play(at rate: Float)
-  func pause()
-  func stop()
-  func nextTrack()
-  func previousTrack()
-  func emitRemoteEvent(_ event: RemotePlayerEvent)
-}
-
-extension LockScreenPlayable {
-  var supportsNextTrack: Bool { false }
-  var supportsPreviousTrack: Bool { false }
-  func stop() { pause() }
-  func nextTrack() {}
-  func previousTrack() {}
-  func emitRemoteEvent(_ event: RemotePlayerEvent) {}
-}
 
 class MediaController {
   static let shared = MediaController()
 
-  private weak var activePlayable: (any LockScreenPlayable)?
+  private weak var activePlayable: AudioPlaylist?
   private let remoteCommandCenter = MPRemoteCommandCenter.shared()
   private let nowPlayingInfoCenter = MPNowPlayingInfoCenter.default()
   private var hasRegisteredTargets = false
 
+  private var artworkCache: [URL: MPMediaItemArtwork] = [:]
+  private var failedArtworkUrls = Set<URL>()
   private var currentArtworkUrl: URL?
-  private var cachedArtwork: MPMediaItemArtwork?
   private var artworkTask: Task<Void, Never>?
-  private var currentArtworkItemIdentifier: ObjectIdentifier?
+  private var metadataTask: Task<Void, Never>?
+  private var metadataItemIdentifier: ObjectIdentifier?
+  private var currentOptions: RemoteControlConfig?
   private var isLiveStream = false
+  private var lastSupportsNext = false
+  private var lastSupportsPrev = false
 
-  func setActivePlayable(_ playable: (any LockScreenPlayable)?, options: RemoteControlConfig? = nil) {
+  func setActivePlayable(_ playable: AudioPlaylist?, options: RemoteControlConfig? = nil) {
     performOnMain {
       self.setActivePlayableOnMain(playable, options: options)
     }
   }
 
-  func updateNowPlayingInfo(for playable: any LockScreenPlayable) {
+  func updateNowPlayingInfo(for playable: AudioPlaylist) {
     performOnMain {
       self.updateNowPlayingInfoOnMain(for: playable)
     }
   }
 
-  func refreshActivePlayable(_ playable: any LockScreenPlayable, options: RemoteControlConfig?) {
+  func refreshActivePlayable(_ playable: AudioPlaylist, options: RemoteControlConfig?) {
     performOnMain {
-      guard playable.id == self.activePlayable?.id else { return }
+      guard playable === self.activePlayable else { return }
+      self.currentOptions = options
       self.isLiveStream = options?.isLiveStream ?? playable.isLive
+      self.lastSupportsNext = playable.supportsNextTrack
+      self.lastSupportsPrev = playable.supportsPreviousTrack
       self.applyRemoteCommandStates(options: options)
       self.updateNowPlayingInfoOnMain(for: playable)
     }
   }
 
-  private func setActivePlayableOnMain(_ playable: (any LockScreenPlayable)?, options: RemoteControlConfig? = nil) {
-    if let previous = activePlayable, previous.id != playable?.id {
+  private func setActivePlayableOnMain(_ playable: AudioPlaylist?, options: RemoteControlConfig? = nil) {
+    if let previous = activePlayable, previous !== playable {
       previous.isActiveForLockScreen = false
-      resetArtworkState()
-      currentArtworkItemIdentifier = nil
+      resetArtworkAndMetadataTasks()
     }
 
     activePlayable = playable
+    currentOptions = options
     playable?.isActiveForLockScreen = true
     isLiveStream = options?.isLiveStream ?? playable?.isLive ?? false
+    lastSupportsNext = playable?.supportsNextTrack ?? false
+    lastSupportsPrev = playable?.supportsPreviousTrack ?? false
 
     if let playable {
       registerRemoteCommandTargetsOnce()
@@ -88,40 +67,58 @@ class MediaController {
     }
   }
 
-  private func updateNowPlayingInfoOnMain(for playable: any LockScreenPlayable) {
-    guard playable.id == activePlayable?.id else { return }
+  private func updateNowPlayingInfoOnMain(for playable: AudioPlaylist) {
+    guard playable === activePlayable else { return }
 
-    let nextArtworkItemIdentifier = playable.lockScreenPlayer.currentItem.map { ObjectIdentifier($0) }
-    if currentArtworkItemIdentifier != nextArtworkItemIdentifier {
-      resetArtworkState()
-      currentArtworkItemIdentifier = nextArtworkItemIdentifier
+    let effectiveIsLive = currentOptions?.isLiveStream ?? playable.isLive
+    let supportsNext = playable.supportsNextTrack
+    let supportsPrev = playable.supportsPreviousTrack
+    if effectiveIsLive != isLiveStream || supportsNext != lastSupportsNext || supportsPrev != lastSupportsPrev {
+      isLiveStream = effectiveIsLive
+      lastSupportsNext = supportsNext
+      lastSupportsPrev = supportsPrev
+      applyRemoteCommandStates(options: currentOptions)
     }
 
+    let currentItemIdentifier = playable.player.currentItem.map { ObjectIdentifier($0) }
     var nowPlayingInfo = nowPlayingInfoCenter.nowPlayingInfo ?? [String: Any]()
     applyPlaybackInfo(&nowPlayingInfo, for: playable)
+    let isFav = playable.metadata?.isFavorite ?? playable.queueManager.getCurrentSource()?.isFavorite ?? false
+    remoteCommandCenter.likeCommand.isActive = isFav
 
     if let userMetadata = playable.metadata {
+      metadataTask?.cancel()
+      metadataTask = nil
+      metadataItemIdentifier = nil
       applyUserMetadata(&nowPlayingInfo, from: userMetadata)
-      applyArtwork(&nowPlayingInfo, from: userMetadata, for: playable, currentItemIdentifier: nextArtworkItemIdentifier)
+      applyArtwork(&nowPlayingInfo, from: userMetadata, for: playable)
     } else {
-      resetArtworkState()
+      artworkTask?.cancel()
+      artworkTask = nil
+      currentArtworkUrl = nil
       nowPlayingInfo.removeValue(forKey: MPMediaItemPropertyArtwork)
-      loadAssetMetadataIfNeeded(for: playable, currentItemIdentifier: nextArtworkItemIdentifier)
+      loadAssetMetadataIfNeeded(for: playable, currentItemIdentifier: currentItemIdentifier)
     }
 
     nowPlayingInfoCenter.nowPlayingInfo = nowPlayingInfo
   }
 
-  private func applyPlaybackInfo(_ info: inout [String: Any], for playable: any LockScreenPlayable) {
+  private func applyPlaybackInfo(_ info: inout [String: Any], for playable: AudioPlaylist) {
     if isLiveStream {
       info[MPNowPlayingInfoPropertyIsLiveStream] = true
       info.removeValue(forKey: MPMediaItemPropertyPlaybackDuration)
       info.removeValue(forKey: MPNowPlayingInfoPropertyElapsedPlaybackTime)
     } else {
-      info[MPMediaItemPropertyPlaybackDuration] = playable.duration
+      info.removeValue(forKey: MPNowPlayingInfoPropertyIsLiveStream)
+      if playable.duration.isFinite && playable.duration > 0 {
+        info[MPMediaItemPropertyPlaybackDuration] = playable.duration
+      } else {
+        info.removeValue(forKey: MPMediaItemPropertyPlaybackDuration)
+      }
       info[MPNowPlayingInfoPropertyElapsedPlaybackTime] = playable.currentTime
     }
-    info[MPNowPlayingInfoPropertyPlaybackRate] = playable.isPlaying ? playable.lockScreenPlayer.rate : 0.0
+    info[MPNowPlayingInfoPropertyDefaultPlaybackRate] = playable.currentRate
+    info[MPNowPlayingInfoPropertyPlaybackRate] = playable.isPlaying ? playable.player.rate : 0.0
     info[MPNowPlayingInfoPropertyMediaType] = MPNowPlayingInfoMediaType.audio.rawValue
   }
 
@@ -140,18 +137,26 @@ class MediaController {
   }
 
   private func loadAssetMetadataIfNeeded(
-    for playable: any LockScreenPlayable,
+    for playable: AudioPlaylist,
     currentItemIdentifier: ObjectIdentifier?
   ) {
-    guard let asset = playable.lockScreenPlayer.currentItem?.asset as? AVURLAsset else { return }
-    Task {
+    guard let itemId = currentItemIdentifier,
+          metadataItemIdentifier != itemId,
+          let asset = playable.player.currentItem?.asset as? AVURLAsset else {
+      return
+    }
+    metadataTask?.cancel()
+    metadataItemIdentifier = itemId
+    metadataTask = Task { [weak self, weak playable] in
       let items = (try? await asset.load(.commonMetadata)) ?? []
+      guard !Task.isCancelled else { return }
       var title: String?
       var artist: String?
       var album: String?
       var artwork: MPMediaItemArtwork?
 
       for item in items {
+        guard !Task.isCancelled else { return }
         switch item.commonKey {
         case .commonKeyTitle:
           title = try? await item.load(.stringValue)
@@ -170,9 +175,11 @@ class MediaController {
         }
       }
 
-      self.performOnMain {
-        guard self.activePlayable?.id == playable.id,
-              self.currentArtworkItemIdentifier == currentItemIdentifier,
+      guard !Task.isCancelled else { return }
+      await MainActor.run {
+        guard let self, let playable,
+              self.activePlayable === playable,
+              self.metadataItemIdentifier == itemId,
               playable.metadata == nil else {
           return
         }
@@ -189,36 +196,52 @@ class MediaController {
   private func applyArtwork(
     _ info: inout [String: Any],
     from metadata: Metadata,
-    for playable: any LockScreenPlayable,
-    currentItemIdentifier: ObjectIdentifier?
+    for playable: AudioPlaylist
   ) {
     guard let artworkString = metadata.artwork, !artworkString.isEmpty,
-          let artworkUrl = URL(string: artworkString) else {
-      resetArtworkState()
+          let artworkUrl = artworkString.hasPrefix("/")
+            ? URL(fileURLWithPath: artworkString)
+            : URL(string: artworkString) else {
+      artworkTask?.cancel()
+      artworkTask = nil
+      currentArtworkUrl = nil
       info.removeValue(forKey: MPMediaItemPropertyArtwork)
       return
     }
 
-    if currentArtworkUrl != artworkUrl {
+    if let cached = artworkCache[artworkUrl] {
       artworkTask?.cancel()
       artworkTask = nil
       currentArtworkUrl = artworkUrl
-      cachedArtwork = nil
-    }
-
-    if let cachedArtwork {
-      info[MPMediaItemPropertyArtwork] = cachedArtwork
+      info[MPMediaItemPropertyArtwork] = cached
       return
     }
 
-    guard artworkTask == nil else { return }
+    if failedArtworkUrls.contains(artworkUrl) {
+      info.removeValue(forKey: MPMediaItemPropertyArtwork)
+      return
+    }
 
-    artworkTask = Task { [weak self] in
+    if currentArtworkUrl == artworkUrl && artworkTask != nil {
+      return
+    }
+
+    artworkTask?.cancel()
+    currentArtworkUrl = artworkUrl
+    artworkTask = Task.detached(priority: .utility) { [weak self, weak playable] in
       var loadedArtwork: MPMediaItemArtwork?
       #if canImport(UIKit)
-      if let (data, _) = try? await URLSession.shared.data(from: artworkUrl),
-         !Task.isCancelled,
-         let image = UIImage(data: data) {
+      if artworkUrl.isFileURL {
+        if let data = try? Data(contentsOf: artworkUrl),
+           !Task.isCancelled,
+           let image = UIImage(data: data) {
+          loadedArtwork = MPMediaItemArtwork(boundsSize: image.size) { _ in image }
+        }
+      } else if let (data, response) = try? await URLSession.shared.data(from: artworkUrl),
+                let http = response as? HTTPURLResponse,
+                (200..<300).contains(http.statusCode),
+                !Task.isCancelled,
+                let image = UIImage(data: data) {
         loadedArtwork = MPMediaItemArtwork(boundsSize: image.size) { _ in image }
       }
       #endif
@@ -226,14 +249,22 @@ class MediaController {
       guard !Task.isCancelled else { return }
       await MainActor.run {
         guard let self else { return }
-        self.artworkTask = nil
-        guard self.activePlayable?.id == playable.id,
-              self.currentArtworkUrl == artworkUrl,
-              self.currentArtworkItemIdentifier == currentItemIdentifier,
-              let loadedArtwork else {
+        if self.currentArtworkUrl == artworkUrl {
+          self.artworkTask = nil
+        }
+        guard let loadedArtwork else {
+          self.failedArtworkUrls.insert(artworkUrl)
           return
         }
-        self.cachedArtwork = loadedArtwork
+        if self.artworkCache.count >= 20 {
+          self.artworkCache.removeAll()
+        }
+        self.artworkCache[artworkUrl] = loadedArtwork
+        guard let playable,
+              self.activePlayable === playable,
+              self.currentArtworkUrl == artworkUrl else {
+          return
+        }
         var latestInfo = self.nowPlayingInfoCenter.nowPlayingInfo ?? [String: Any]()
         latestInfo[MPMediaItemPropertyArtwork] = loadedArtwork
         self.nowPlayingInfoCenter.nowPlayingInfo = latestInfo
@@ -244,9 +275,11 @@ class MediaController {
   private func clearNowPlayingInfoOnMain() {
     nowPlayingInfoCenter.nowPlayingInfo = nil
     activePlayable = nil
+    currentOptions = nil
     isLiveStream = false
-    resetArtworkState()
-    currentArtworkItemIdentifier = nil
+    lastSupportsNext = false
+    lastSupportsPrev = false
+    resetArtworkAndMetadataTasks()
   }
 
   private func performOnMain(_ operation: @escaping () -> Void) {
@@ -257,11 +290,14 @@ class MediaController {
     }
   }
 
-  private func resetArtworkState() {
+  private func resetArtworkAndMetadataTasks() {
     artworkTask?.cancel()
     artworkTask = nil
+    metadataTask?.cancel()
+    metadataTask = nil
     currentArtworkUrl = nil
-    cachedArtwork = nil
+    metadataItemIdentifier = nil
+    failedArtworkUrls.removeAll()
   }
 
   /// Registers all MPRemoteCommandCenter targets exactly once per lifetime (RNTP v5 #2664 fix).
@@ -271,103 +307,113 @@ class MediaController {
     hasRegisteredTargets = true
 
     remoteCommandCenter.playCommand.addTarget { [weak self] _ in
-      guard let playable = self?.activePlayable else { return .commandFailed }
-      playable.emitRemoteEvent(.play)
-      playable.play(at: playable.currentRate > 0 ? playable.currentRate : 1.0)
+      guard let playlist = self?.activePlayable else { return .commandFailed }
+      playlist.emitEvent(.remotePlay)
+      playlist.play(at: playlist.currentRate > 0 ? playlist.currentRate : 1.0)
       return .success
     }
 
     remoteCommandCenter.pauseCommand.addTarget { [weak self] _ in
-      guard let playable = self?.activePlayable else { return .commandFailed }
-      playable.emitRemoteEvent(.pause)
-      playable.pause()
+      guard let playlist = self?.activePlayable else { return .commandFailed }
+      playlist.emitEvent(.remotePause)
+      playlist.pause()
       return .success
     }
 
     remoteCommandCenter.togglePlayPauseCommand.addTarget { [weak self] _ in
-      guard let playable = self?.activePlayable else { return .commandFailed }
-      if playable.isPlaying {
-        playable.emitRemoteEvent(.pause)
-        playable.pause()
+      guard let playlist = self?.activePlayable else { return .commandFailed }
+      if playlist.isPlaying {
+        playlist.emitEvent(.remotePause)
+        playlist.pause()
       } else {
-        playable.emitRemoteEvent(.play)
-        playable.play(at: playable.currentRate > 0 ? playable.currentRate : 1.0)
+        playlist.emitEvent(.remotePlay)
+        playlist.play(at: playlist.currentRate > 0 ? playlist.currentRate : 1.0)
       }
       return .success
     }
 
     remoteCommandCenter.stopCommand.addTarget { [weak self] _ in
-      guard let playable = self?.activePlayable else { return .commandFailed }
-      playable.emitRemoteEvent(.stop)
-      playable.stop()
+      guard let playlist = self?.activePlayable else { return .commandFailed }
+      playlist.emitEvent(.remoteStop)
+      playlist.stop()
       return .success
     }
 
     remoteCommandCenter.changePlaybackPositionCommand.addTarget { [weak self] event in
-      guard let playable = self?.activePlayable,
-            let positionEvent = event as? MPChangePlaybackPositionCommandEvent else {
+      guard let playlist = self?.activePlayable,
+            let positionEvent = event as? MPChangePlaybackPositionCommandEvent,
+            positionEvent.positionTime.isFinite else {
         return .commandFailed
       }
       let pos = max(0, positionEvent.positionTime)
-      let seekTime = CMTime(seconds: pos, preferredTimescale: 1000)
-      playable.emitRemoteEvent(.seek(position: pos))
-      playable.lockScreenPlayer.seek(to: seekTime, toleranceBefore: .zero, toleranceAfter: .zero)
+      playlist.emitEvent(.remoteSeek(position: pos))
+      playlist.seekTo(seconds: pos)
       return .success
     }
 
     remoteCommandCenter.skipForwardCommand.addTarget { [weak self] event in
-      guard let playable = self?.activePlayable,
-            let skipEvent = event as? MPSkipIntervalCommandEvent else {
+      guard let self, !self.isLiveStream,
+            let playlist = self.activePlayable,
+            let skipEvent = event as? MPSkipIntervalCommandEvent,
+            skipEvent.interval.isFinite else {
         return .commandFailed
       }
-      let currentTime = playable.lockScreenPlayer.currentTime()
-      let seekTime = currentTime + CMTime(seconds: skipEvent.interval, preferredTimescale: 1000)
-      playable.emitRemoteEvent(.forward(interval: skipEvent.interval))
-      playable.lockScreenPlayer.seek(to: seekTime, toleranceBefore: .zero, toleranceAfter: .zero)
+      let targetSeconds = max(0, playlist.currentTime + skipEvent.interval)
+      playlist.emitEvent(.remoteForward(interval: skipEvent.interval))
+      playlist.seekTo(seconds: targetSeconds)
       return .success
     }
 
     remoteCommandCenter.skipBackwardCommand.addTarget { [weak self] event in
-      guard let playable = self?.activePlayable,
-            let skipEvent = event as? MPSkipIntervalCommandEvent else {
+      guard let self, !self.isLiveStream,
+            let playlist = self.activePlayable,
+            let skipEvent = event as? MPSkipIntervalCommandEvent,
+            skipEvent.interval.isFinite else {
         return .commandFailed
       }
-      let currentTime = playable.lockScreenPlayer.currentTime()
-      let targetSeconds = max(0, currentTime.seconds - skipEvent.interval)
-      let seekTime = CMTime(seconds: targetSeconds, preferredTimescale: 1000)
-      playable.emitRemoteEvent(.backward(interval: skipEvent.interval))
-      playable.lockScreenPlayer.seek(to: seekTime, toleranceBefore: .zero, toleranceAfter: .zero)
+      let targetSeconds = max(0, playlist.currentTime - skipEvent.interval)
+      playlist.emitEvent(.remoteBackward(interval: skipEvent.interval))
+      playlist.seekTo(seconds: targetSeconds)
       return .success
     }
 
     remoteCommandCenter.nextTrackCommand.addTarget { [weak self] _ in
-      guard let playable = self?.activePlayable, playable.supportsNextTrack else {
+      guard let playlist = self?.activePlayable, playlist.supportsNextTrack else {
         return .commandFailed
       }
-      playable.emitRemoteEvent(.next)
-      playable.nextTrack()
+      playlist.emitEvent(.remoteNext)
+      playlist.next()
       return .success
     }
 
     remoteCommandCenter.previousTrackCommand.addTarget { [weak self] _ in
-      guard let playable = self?.activePlayable, playable.supportsPreviousTrack else {
+      guard let playlist = self?.activePlayable, playlist.supportsPreviousTrack else {
         return .commandFailed
       }
-      playable.emitRemoteEvent(.previous)
-      playable.previousTrack()
+      playlist.emitEvent(.remotePrevious)
+      playlist.previous()
+      return .success
+    }
+
+    remoteCommandCenter.likeCommand.addTarget { [weak self] _ in
+      guard let playlist = self?.activePlayable else { return .commandFailed }
+      playlist.emitEvent(.remoteFavorite)
       return .success
     }
   }
 
   private func applyRemoteCommandStates(options: RemoteControlConfig?) {
-    let caps = options?.capabilities ?? []
-    let hasPlayPause = caps.isEmpty || caps.contains(.playPause)
-    let hasSeek = caps.contains(.seek)
-    let hasStop = caps.contains(.stop)
-    let hasNext = caps.contains(.next) && (activePlayable?.supportsNextTrack ?? false)
-    let hasPrev = caps.contains(.previous) && (activePlayable?.supportsPreviousTrack ?? false)
-    let hasForward = caps.contains(.jumpForward)
-    let hasBackward = caps.contains(.jumpBackward)
+    let caps = options?.capabilities
+    let hasPlayPause = caps?.contains(.playPause) ?? true
+    let hasSeek = caps?.contains(.seek) ?? false
+    let hasStop = caps?.contains(.stop) ?? false
+    let wantsNext = caps?.contains(.next) ?? false
+    let wantsPrev = caps?.contains(.previous) ?? false
+    let hasNext = wantsNext && (activePlayable?.supportsNextTrack ?? false)
+    let hasPrev = wantsPrev && (activePlayable?.supportsPreviousTrack ?? false)
+    let hasForward = caps?.contains(.jumpForward) ?? false
+    let hasBackward = caps?.contains(.jumpBackward) ?? false
+    let hasFavorite = caps?.contains(.favorite) ?? false
 
     remoteCommandCenter.playCommand.isEnabled = hasPlayPause
     remoteCommandCenter.pauseCommand.isEnabled = hasPlayPause
@@ -380,11 +426,15 @@ class MediaController {
     remoteCommandCenter.skipForwardCommand.preferredIntervals = [NSNumber(value: forwardInterval)]
     remoteCommandCenter.skipBackwardCommand.preferredIntervals = [NSNumber(value: backwardInterval)]
 
-    // Avoid lock-screen conflict where skip & next/prev compete for the same slot.
-    remoteCommandCenter.skipForwardCommand.isEnabled = hasForward && !hasNext
-    remoteCommandCenter.skipBackwardCommand.isEnabled = hasBackward && !hasPrev
+    // Prefer Next/Previous when requested so the lock screen does not flip asymmetrically at queue bounds.
+    remoteCommandCenter.skipForwardCommand.isEnabled = hasForward && !wantsNext && !isLiveStream
+    remoteCommandCenter.skipBackwardCommand.isEnabled = hasBackward && !wantsPrev && !isLiveStream
     remoteCommandCenter.nextTrackCommand.isEnabled = hasNext
     remoteCommandCenter.previousTrackCommand.isEnabled = hasPrev
+    // Surfaces on CarPlay, Apple Watch, and supported accessories; iOS Lock Screen generally hides likeCommand.
+    remoteCommandCenter.likeCommand.isEnabled = hasFavorite
+    remoteCommandCenter.likeCommand.isActive =
+      activePlayable?.metadata?.isFavorite ?? activePlayable?.queueManager.getCurrentSource()?.isFavorite ?? false
   }
 
   private func disableRemoteCommands() {
@@ -398,6 +448,7 @@ class MediaController {
       remoteCommandCenter.skipBackwardCommand,
       remoteCommandCenter.nextTrackCommand,
       remoteCommandCenter.previousTrackCommand,
+      remoteCommandCenter.likeCommand,
     ]
     for command in commands {
       command.isEnabled = false

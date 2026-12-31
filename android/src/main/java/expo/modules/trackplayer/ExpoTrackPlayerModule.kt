@@ -1,17 +1,11 @@
 package expo.modules.trackplayer
 
-import android.content.Context
 import android.os.Handler
 import android.os.Looper
-import androidx.core.net.toUri
-import androidx.media3.common.MediaItem
-import androidx.media3.common.MediaMetadata
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DefaultDataSource
-import androidx.media3.datasource.okhttp.OkHttpDataSource
+import androidx.media3.datasource.DefaultHttpDataSource
 import expo.modules.kotlin.Promise
-import expo.modules.kotlin.exception.Exceptions
-import expo.modules.kotlin.functions.Queues
 import expo.modules.kotlin.modules.Module
 import expo.modules.kotlin.modules.ModuleDefinition
 import expo.modules.trackplayer.managers.BrowseTreeRepository
@@ -25,17 +19,12 @@ import expo.modules.trackplayer.models.SetupOptions
 import expo.modules.trackplayer.models.TrackPlayerEvent
 import expo.modules.trackplayer.models.TrackSourcePatch
 import expo.modules.trackplayer.player.AudioPlaylist
-import expo.modules.trackplayer.utils.ResourceUtils
-import okhttp3.OkHttpClient
 
 @androidx.annotation.OptIn(UnstableApi::class)
 class ExpoTrackPlayerModule : Module() {
-    private val context: Context
-        get() = appContext.reactContext ?: throw Exceptions.ReactContextLost()
-
-    private val httpClient = OkHttpClient()
     private val mainHandler = Handler(Looper.getMainLooper())
 
+    @Volatile private var isDestroyed = false
     private var singletonPlaylist: AudioPlaylist? = null
 
     override fun definition() = ModuleDefinition {
@@ -43,9 +32,13 @@ class ExpoTrackPlayerModule : Module() {
 
         Events(*TrackPlayerEvent.ALL_EVENT_NAMES)
 
+        OnCreate { isDestroyed = false }
+
         OnDestroy {
+            isDestroyed = true
             val playlist = singletonPlaylist
             singletonPlaylist = null
+            BrowseTreeRepository.clear()
             if (playlist != null) {
                 runOnMain { playlist.destroy() }
             }
@@ -53,70 +46,49 @@ class ExpoTrackPlayerModule : Module() {
 
         AsyncFunction("setup") { options: SetupOptions?, promise: Promise ->
             runOnMain {
-                if (singletonPlaylist == null) {
-                    val okHttpFactory = OkHttpDataSource.Factory(httpClient)
-                    val dataSourceFactory = DefaultDataSource.Factory(context, okHttpFactory)
-
-                    val playlist =
-                        AudioPlaylist(
-                            context = context,
-                            appContext = appContext,
-                            dataSourceFactory = dataSourceFactory,
-                            updateInterval = 500.0,
-                            options = options,
-                            emitEvent = { event ->
-                                this@ExpoTrackPlayerModule.sendEvent(
-                                    event.eventName,
-                                    event.toPayload(),
-                                )
-                            },
-                        )
-
-                    playlist.setMediaItemCreator { source ->
-                        val uriString = source.uri.orEmpty()
-                        if (uriString.isBlank()) {
-                            return@setMediaItemCreator MediaItem.Builder()
-                                .setUri(android.net.Uri.EMPTY)
-                                .setMediaId(source.id ?: "pending")
-                                .setTag(source)
-                                .build()
-                        }
-                        val uri = uriString.toUri()
-                        val baseUri =
-                            if (ResourceUtils.isRawResource(uri)) {
-                                val name = ResourceUtils.getResourceName(uri, uriString)
-                                ResourceUtils.getRawResourceURI(context, name)
-                            } else {
-                                uri
-                            }
-
-                        val mediaMetadata =
-                            MediaMetadata.Builder()
-                                .setTitle(source.title)
-                                .setArtist(source.artist)
-                                .setAlbumTitle(source.album)
-                                .setArtworkUri(source.artwork?.toUri())
-                                .build()
-
-                        MediaItem.Builder()
-                            .setUri(baseUri)
-                            .setMediaId(source.id ?: uriString)
-                            .setMimeType(source.mimeType)
-                            .setMediaMetadata(mediaMetadata)
-                            .apply {
-                                if (source.isLive == true) {
-                                    setLiveConfiguration(
-                                        MediaItem.LiveConfiguration.Builder().build()
-                                    )
-                                }
-                            }
-                            .setTag(source)
-                            .build()
-                    }
-
-                    singletonPlaylist = playlist
+                if (isDestroyed) {
+                    promise.reject(
+                        "ERR_DESTROYED",
+                        "ExpoTrackPlayer module has been destroyed",
+                        null,
+                    )
+                    return@runOnMain
                 }
-                promise.resolve(null)
+                val ctx =
+                    appContext.reactContext
+                        ?: run {
+                            promise.reject(
+                                "ERR_CONTEXT_LOST",
+                                "React context is unavailable",
+                                null,
+                            )
+                            return@runOnMain
+                        }
+                try {
+                    if (singletonPlaylist == null) {
+                        val appCtx = ctx.applicationContext
+                        val httpFactory = DefaultHttpDataSource.Factory()
+                        val dataSourceFactory = DefaultDataSource.Factory(appCtx, httpFactory)
+
+                        singletonPlaylist =
+                            AudioPlaylist(
+                                context = appCtx,
+                                appContext = appContext,
+                                dataSourceFactory = dataSourceFactory,
+                                updateIntervalMs = 500L,
+                                options = options,
+                                emitEvent = { event ->
+                                    this@ExpoTrackPlayerModule.sendEvent(
+                                        event.eventName,
+                                        event.toPayload(),
+                                    )
+                                },
+                            )
+                    }
+                    promise.resolve(null)
+                } catch (t: Throwable) {
+                    promise.reject("ERR_SETUP", t.message, t)
+                }
             }
         }
 
@@ -131,13 +103,10 @@ class ExpoTrackPlayerModule : Module() {
             runOnMain { singletonPlaylist?.skipTo(index) }
         }
 
-        AsyncFunction("seekTo") { seconds: Double, promise: Promise ->
-                val validSeconds =
-                    if (seconds.isNaN() || seconds.isInfinite()) 0.0 else maxOf(0.0, seconds)
-                singletonPlaylist?.seekTo(validSeconds)
-                promise.resolve(null)
-            }
-            .runOnQueue(Queues.MAIN)
+        Function("seekTo") { seconds: Double ->
+            val validSeconds = if (!seconds.isFinite()) 0.0 else maxOf(0.0, seconds)
+            runOnMain { singletonPlaylist?.seekTo(validSeconds) }
+        }
 
         Function("addTrack") { source: AudioSource ->
             runOnMain { singletonPlaylist?.addTracks(listOf(source)) }
@@ -193,10 +162,12 @@ class ExpoTrackPlayerModule : Module() {
         }
 
         Function("setVolume") { volume: Float ->
+            if (!volume.isFinite()) return@Function
             runOnMain { singletonPlaylist?.setVolume(volume.coerceIn(0f, 1f)) }
         }
 
         Function("setPlaybackSpeed") { rate: Float ->
+            if (!rate.isFinite()) return@Function
             runOnMain { singletonPlaylist?.setPlaybackRate(rate.coerceIn(0.1f, 2.0f)) }
         }
 
@@ -211,7 +182,6 @@ class ExpoTrackPlayerModule : Module() {
         Function("setRemoteControls") { options: RemoteControlConfig ->
             runOnMain {
                 singletonPlaylist?.setActiveForLockScreen(
-                    true,
                     singletonPlaylist?.metadata,
                     options,
                 )
@@ -220,14 +190,24 @@ class ExpoTrackPlayerModule : Module() {
 
         Function("updateMetadata") { metadata: Metadata ->
             runOnMain {
-                singletonPlaylist?.updateLockScreenMetadata(metadata)
-                val event = TrackPlayerEvent.MetadataChanged(metadata)
+                val playlist = singletonPlaylist ?: return@runOnMain
+                if (playlist.currentTrackIndex < 0) return@runOnMain
+                val merged =
+                    Metadata(
+                        title = metadata.title ?: playlist.metadata?.title,
+                        artist = metadata.artist ?: playlist.metadata?.artist,
+                        album = metadata.album ?: playlist.metadata?.album,
+                        artwork = metadata.artwork ?: playlist.metadata?.artwork,
+                        isFavorite = metadata.isFavorite ?: playlist.metadata?.isFavorite,
+                    )
+                playlist.updateLockScreenMetadata(merged)
+                val event = TrackPlayerEvent.MetadataChanged(merged)
                 sendEvent(event.eventName, event.toPayload())
             }
         }
 
         Function("setBrowseTree") { tree: List<BrowseNodeRecord> ->
-            BrowseTreeRepository.setTree(tree)
+            runOnMain { BrowseTreeRepository.setTree(tree) }
         }
 
         Function("setSleepTimer") { duration: Double ->

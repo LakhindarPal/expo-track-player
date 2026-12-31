@@ -22,13 +22,14 @@ internal class TrackSourceManager(
     private val onResolved: (Request, TrackSourcePatch) -> Unit,
     private val onFailed: (Request) -> Unit,
     private val clock: () -> Long = { System.currentTimeMillis() },
+    private val schedule: (delayMs: Long, action: () -> Unit) -> () -> Unit = defaultScheduler(),
 ) {
     data class Request(
         val requestId: String,
         val index: Int,
         val reason: TrackSourceRequestReason,
-        val resumePositionMs: Long,
-        val wasPlaying: Boolean,
+        var resumePositionMs: Long,
+        var wasPlaying: Boolean,
         val errorCode: PlaybackErrorCode? = null,
         val errorMessage: String? = null,
     )
@@ -37,18 +38,20 @@ internal class TrackSourceManager(
     var pending: Request? = null
         private set
 
-    private var attemptedProactiveForIndex: Int? = null
-    private var attemptedErrorForIndex: Int? = null
+    private var attemptedProactiveKey: String? = null
+    private var attemptedErrorKey: String? = null
 
-    private val handler = Handler(Looper.getMainLooper())
-    private var timeoutRunnable: Runnable? = null
+    private var cancelTimeout: (() -> Unit)? = null
+
+    private fun sourceKey(index: Int, source: AudioSource?): String =
+        source?.id?.takeIf { it.isNotEmpty() }?.let { "id:$it" } ?: "idx:$index"
 
     fun needsProactiveRefresh(
         index: Int,
         source: AudioSource?,
         nowMs: Long = clock(),
     ): TrackSourceRequestReason? {
-        if (!hasListener || source == null || attemptedProactiveForIndex == index) {
+        if (!hasListener || source == null || attemptedProactiveKey == sourceKey(index, source)) {
             return null
         }
         if (source.uri.isNullOrBlank()) {
@@ -61,8 +64,8 @@ internal class TrackSourceManager(
         return null
     }
 
-    fun canRetryError(index: Int): Boolean =
-        hasListener && index >= 0 && attemptedErrorForIndex != index
+    fun canRetryError(index: Int, source: AudioSource? = null): Boolean =
+        hasListener && index >= 0 && attemptedErrorKey != sourceKey(index, source)
 
     fun request(
         index: Int,
@@ -71,6 +74,7 @@ internal class TrackSourceManager(
         wasPlaying: Boolean,
         errorCode: PlaybackErrorCode? = null,
         errorMessage: String? = null,
+        source: AudioSource? = null,
     ) {
         cancel()
         val req =
@@ -84,10 +88,11 @@ internal class TrackSourceManager(
                 errorMessage = errorMessage,
             )
         pending = req
+        val key = sourceKey(index, source)
         if (reason == TrackSourceRequestReason.ERROR) {
-            attemptedErrorForIndex = index
+            attemptedErrorKey = key
         } else {
-            attemptedProactiveForIndex = index
+            attemptedProactiveKey = key
         }
         onWaiting()
         onRequest(req)
@@ -98,7 +103,11 @@ internal class TrackSourceManager(
         val req = pending ?: return
         if (req.requestId != requestId) return
         clearPending()
-        if (patch == null || (patch.uri != null && patch.uri.isBlank())) {
+        if (
+            patch == null ||
+                (req.reason == TrackSourceRequestReason.MISSING && patch.uri.isNullOrBlank()) ||
+                (patch.uri != null && patch.uri.isBlank())
+        ) {
             onFailed(req)
             return
         }
@@ -109,37 +118,68 @@ internal class TrackSourceManager(
         clearPending()
     }
 
+    fun cancelIfFrom(fromIndex: Int) {
+        val req = pending ?: return
+        if (req.index >= fromIndex) {
+            cancel()
+            resetAttemptState()
+        }
+    }
+
+    fun cancelIfInRange(low: Int, high: Int) {
+        val req = pending ?: return
+        if (req.index in low..high) {
+            cancel()
+            resetAttemptState()
+        }
+    }
+
     fun resetAttemptState() {
-        attemptedProactiveForIndex = null
-        attemptedErrorForIndex = null
+        attemptedProactiveKey = null
+        attemptedErrorKey = null
+    }
+
+    fun resetProactiveAttempt(index: Int, source: AudioSource?) {
+        if (attemptedProactiveKey == sourceKey(index, source)) {
+            attemptedProactiveKey = null
+        }
     }
 
     private fun scheduleTimeout(requestId: String) {
-        val runnable = Runnable {
-            val req = pending
-            if (req?.requestId == requestId) {
-                clearPending()
-                onFailed(req)
+        cancelTimeout =
+            schedule(TIMEOUT_MS) {
+                cancelTimeout = null
+                val req = pending
+                if (req?.requestId == requestId) {
+                    clearPending()
+                    onFailed(req)
+                }
             }
-        }
-        timeoutRunnable = runnable
-        handler.postDelayed(runnable, TIMEOUT_MS)
     }
 
     private fun clearPending() {
-        timeoutRunnable?.let(handler::removeCallbacks)
-        timeoutRunnable = null
+        cancelTimeout?.invoke()
+        cancelTimeout = null
         pending = null
     }
 
     companion object {
         private const val EXPIRY_LEAD_MS = 10_000L
-        private const val TIMEOUT_MS = 10_000L
+        internal const val TIMEOUT_MS = 10_000L
         private val RETRYABLE_HTTP_CODES = setOf(401, 403, 410)
+        private val mainHandler by lazy { Handler(Looper.getMainLooper()) }
+
+        private fun defaultScheduler(): (Long, () -> Unit) -> () -> Unit = { delayMs, action ->
+            val runnable = Runnable(action)
+            mainHandler.postDelayed(runnable, delayMs)
+            val cancel: () -> Unit = { mainHandler.removeCallbacks(runnable) }
+            cancel
+        }
 
         fun isAuthOrGoneHttpError(error: PlaybackException): Boolean {
             var current: Throwable? = error
-            while (current != null) {
+            var depth = 0
+            while (current != null && depth < 16) {
                 if (
                     current is HttpDataSource.InvalidResponseCodeException &&
                         current.responseCode in RETRYABLE_HTTP_CODES
@@ -147,6 +187,7 @@ internal class TrackSourceManager(
                     return true
                 }
                 current = current.cause
+                depth++
             }
             return false
         }

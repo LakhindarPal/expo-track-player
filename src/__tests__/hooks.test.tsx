@@ -72,6 +72,14 @@ describe("React Hooks Unit Tests (RNTL v14)", () => {
     expect(result.current.index).toBe(0);
     expect(result.current.track?.title).toBe("Song A");
 
+    // Unrelated updates preserve memoized reference
+    const stableRef = result.current;
+    await act(async () => {
+      store.updateVolume(0.5);
+      store.updateProgress(5, 10, 60);
+    });
+    expect(result.current).toBe(stableRef);
+
     // activeMetadata overlays useNowPlaying().track without mutating queue entries
     await act(async () => {
       store.updateActiveMetadata({ title: "Live Song A", artist: "DJ" });
@@ -96,17 +104,15 @@ describe("React Hooks Unit Tests (RNTL v14)", () => {
     const { result } = await renderHook(() => useActualQueue());
     expect(result.current).toEqual([]);
 
+    const queue = [
+      { id: "1", uri: "http://example.com/a.mp3" },
+      { id: "2", uri: "http://example.com/b.mp3" },
+    ];
     await act(async () => {
-      store.updateQueue(
-        [
-          { id: "1", uri: "http://example.com/a.mp3" },
-          { id: "2", uri: "http://example.com/b.mp3" },
-        ],
-        [0, 1],
-      );
+      store.updateQueue(queue, [0, 1]);
     });
 
-    expect(result.current).toHaveLength(2);
+    expect(result.current).toEqual(queue);
   });
 
   test("usePlaybackOrder reflects order when shuffled and sequential when not", async () => {
@@ -114,8 +120,14 @@ describe("React Hooks Unit Tests (RNTL v14)", () => {
     expect(result.current).toEqual([]);
 
     await act(async () => {
+      store.updateQueue(
+        [
+          { id: "1", uri: "u1" },
+          { id: "2", uri: "u2" },
+        ],
+        [1, 0],
+      );
       store.updateShuffleMode(true);
-      store.updatePlaybackOrder([1, 0]);
     });
     expect(result.current).toEqual([1, 0]);
 
@@ -164,69 +176,87 @@ describe("React Hooks Unit Tests (RNTL v14)", () => {
   });
 
   test("useSleepTimer returns null when inactive, ticks duration with Math.ceil, and holds tracks without interval", async () => {
-    const { result } = await renderHook(() => useSleepTimer());
-    expect(result.current).toBeNull();
+    jest.useFakeTimers();
+    const setIntervalSpy = jest.spyOn(globalThis, "setInterval");
+    try {
+      const base = 1_000_000;
+      jest.setSystemTime(base);
+      const { result, unmount } = await renderHook(() => useSleepTimer());
+      expect(result.current).toBeNull();
 
-    await act(async () => {
-      store.updateSleepTimer({ mode: "tracks", remainingTracks: 3 });
-    });
-    expect(result.current).toEqual({ mode: "tracks", remainingTracks: 3 });
+      await act(async () => {
+        store.updateSleepTimer({ mode: "tracks", remainingTracks: 3 });
+      });
+      expect(result.current).toEqual({ mode: "tracks", remainingTracks: 3 });
+      expect(setIntervalSpy).not.toHaveBeenCalled();
 
-    await act(async () => {
-      store.updateSleepTimer({ mode: "duration", endTimestamp: Date.now() + 60000 });
-    });
-    expect(result.current?.mode).toBe("duration");
-    if (result.current?.mode === "duration") {
-      expect(result.current.remainingSeconds).toBeGreaterThan(0);
+      await act(async () => {
+        store.updateSleepTimer({ mode: "duration", endTimestamp: base + 4_200 });
+      });
+      expect(result.current).toEqual({ mode: "duration", remainingSeconds: 5 });
+      expect(setIntervalSpy).toHaveBeenCalledTimes(1);
+
+      await act(async () => {
+        store.updateSleepTimer(null);
+      });
+      expect(result.current).toBeNull();
+      await unmount();
+    } finally {
+      setIntervalSpy.mockRestore();
+      jest.useRealTimers();
     }
-
-    await act(async () => {
-      store.updateSleepTimer(null);
-    });
-    expect(result.current).toBeNull();
   });
 
   test("useSleepTimer ticks duration countdown on interval and clears on unmount", async () => {
     jest.useFakeTimers();
-    const base = Date.now();
-    jest.setSystemTime(base);
-    store.updateSleepTimer({ mode: "duration", endTimestamp: base + 4200 });
+    const clearIntervalSpy = jest.spyOn(globalThis, "clearInterval");
+    try {
+      const base = Date.now();
+      jest.setSystemTime(base);
+      store.updateSleepTimer({ mode: "duration", endTimestamp: base + 4200 });
 
-    const { result, unmount } = await renderHook(() => useSleepTimer());
-    expect(result.current).toEqual({ mode: "duration", remainingSeconds: 5 });
+      const { result, unmount } = await renderHook(() => useSleepTimer());
+      expect(result.current).toEqual({ mode: "duration", remainingSeconds: 5 });
 
-    await act(async () => {
-      jest.advanceTimersByTime(2000);
-    });
-    expect(result.current).toEqual({ mode: "duration", remainingSeconds: 3 });
+      await act(async () => {
+        jest.advanceTimersByTime(2000);
+      });
+      expect(result.current).toEqual({ mode: "duration", remainingSeconds: 3 });
 
-    await act(async () => {
-      jest.advanceTimersByTime(10000);
-    });
-    expect(result.current).toEqual({ mode: "duration", remainingSeconds: 0 });
+      await act(async () => {
+        jest.advanceTimersByTime(10000);
+      });
+      expect(result.current).toEqual({ mode: "duration", remainingSeconds: 0 });
 
-    await unmount();
-    jest.useRealTimers();
+      await unmount();
+      expect(clearIntervalSpy).toHaveBeenCalledTimes(1);
+    } finally {
+      clearIntervalSpy.mockRestore();
+      jest.useRealTimers();
+    }
   });
 
   test("useSleepTimer shows fresh remainingSeconds immediately when started after idle time", async () => {
     jest.useFakeTimers();
-    const t0 = 1_000_000;
-    jest.setSystemTime(t0);
-    store.reset();
+    try {
+      const t0 = 1_000_000;
+      jest.setSystemTime(t0);
+      store.reset();
 
-    const { result, unmount } = await renderHook(() => useSleepTimer());
-    expect(result.current).toBeNull();
+      const { result, unmount } = await renderHook(() => useSleepTimer());
+      expect(result.current).toBeNull();
 
-    // Advance wall clock while idle (no timer active), then start a 10s duration timer
-    jest.setSystemTime(t0 + 30_000);
-    await act(async () => {
-      store.updateSleepTimer({ mode: "duration", endTimestamp: t0 + 40_000 });
-    });
-    expect(result.current).toEqual({ mode: "duration", remainingSeconds: 10 });
+      // Advance wall clock while idle (no timer active), then start a 10s duration timer
+      jest.setSystemTime(t0 + 30_000);
+      await act(async () => {
+        store.updateSleepTimer({ mode: "duration", endTimestamp: t0 + 40_000 });
+      });
+      expect(result.current).toEqual({ mode: "duration", remainingSeconds: 10 });
 
-    await unmount();
-    jest.useRealTimers();
+      await unmount();
+    } finally {
+      jest.useRealTimers();
+    }
   });
 
   test("useSleepTimer shares one store ticker across concurrent consumers and stops on tracks mode or full unmount", async () => {

@@ -18,6 +18,8 @@ describe("TrackPlayerStore Unit & Stress Tests", () => {
     expect(store.getShuffleModeSnapshot()).toBe(false);
     expect(store.getRepeatModeSnapshot()).toBe(RepeatMode.None);
     expect(store.getSleepTimerSnapshot()).toBeNull();
+    expect(store.getActiveMetadataSnapshot()).toBeNull();
+    expect(store.getAutoplayTrackSnapshot()).toBeNull();
   });
 
   test("subscriber receives notifications on state updates", () => {
@@ -58,17 +60,33 @@ describe("TrackPlayerStore Unit & Stress Tests", () => {
 
   test("reset restores default state and preserves subscribers", () => {
     const listener = jest.fn();
+    const progressListener = jest.fn();
     const unsubscribe = store.subscribe(listener);
+    const unsubProgress = store.subscribeProgress(progressListener);
 
     store.updatePlaybackState(PlaybackState.Ready);
     store.updateQueue([{ id: "1", uri: "" }], [0]);
+    store.updateProgress(12, 24, 60);
+    store.updateActiveMetadata({ title: "Override" });
+    store.updateAutoplayTrack({ id: "auto", uri: "auto.mp3" });
+    listener.mockClear();
+    progressListener.mockClear();
 
     store.reset();
-    expect(listener).toHaveBeenCalledTimes(3);
+    expect(listener).toHaveBeenCalledTimes(1);
+    expect(progressListener).toHaveBeenCalledTimes(1);
     expect(store.getPlaybackStateSnapshot()).toBe(PlaybackState.Idle);
     expect(store.getQueueSnapshot()).toEqual([]);
+    expect(store.getProgressSnapshot()).toEqual({ position: 0, buffered: 0, duration: 0 });
+    expect(store.getActiveMetadataSnapshot()).toBeNull();
+    expect(store.getAutoplayTrackSnapshot()).toBeNull();
+
+    // Subscriber still fires after reset
+    store.updatePlaybackState(PlaybackState.Buffering);
+    expect(listener).toHaveBeenCalledTimes(2);
 
     unsubscribe();
+    unsubProgress();
   });
 
   test("listener throwing error does not break other subscribers", () => {
@@ -97,6 +115,7 @@ describe("TrackPlayerStore Unit & Stress Tests", () => {
     expect(store.getVolumeSnapshot()).toBe(0.0);
     store.updateVolume(5.0);
     expect(store.getVolumeSnapshot()).toBe(1.0);
+    store.updateVolume(0.4);
     store.updateVolume(NaN);
     expect(store.getVolumeSnapshot()).toBe(1.0);
 
@@ -104,14 +123,18 @@ describe("TrackPlayerStore Unit & Stress Tests", () => {
     expect(store.getPlaybackSpeedSnapshot()).toBe(0.1);
     store.updatePlaybackSpeed(10);
     expect(store.getPlaybackSpeedSnapshot()).toBe(2.0);
+    store.updatePlaybackSpeed(1.5);
     store.updatePlaybackSpeed(NaN);
     expect(store.getPlaybackSpeedSnapshot()).toBe(1.0);
 
+    store.updateNowPlaying(2);
     store.updateNowPlaying(3.5);
     expect(store.getNowPlayingSnapshot()).toBe(-1);
 
+    store.updateSleepTimer({ mode: "tracks", remainingTracks: 5 });
     store.updateSleepTimer({ mode: "duration", endTimestamp: -10 });
     expect(store.getSleepTimerSnapshot()).toBeNull();
+    store.updateSleepTimer({ mode: "tracks", remainingTracks: 5 });
     store.updateSleepTimer({ mode: "tracks", remainingTracks: 0 });
     expect(store.getSleepTimerSnapshot()).toBeNull();
     store.updateSleepTimer({ mode: "tracks", remainingTracks: 2.9 });
@@ -130,13 +153,19 @@ describe("TrackPlayerStore Unit & Stress Tests", () => {
     expect(listener).toHaveBeenCalledTimes(2);
     unsub();
 
+    store.updateQueue([{ id: "1", uri: "a.mp3" }], [0], 0);
     store.updateQueue(null as unknown as Track[]);
     expect(store.getQueueSnapshot()).toEqual([]);
   });
 
-  test("supports RepeatMode.Autoplay", () => {
+  test("supports RepeatMode.Autoplay with listener deduplication", () => {
+    const listener = jest.fn();
+    const unsub = store.subscribe(listener);
+    store.updateRepeatMode(RepeatMode.Autoplay);
     store.updateRepeatMode(RepeatMode.Autoplay);
     expect(store.getRepeatModeSnapshot()).toBe(RepeatMode.Autoplay);
+    expect(listener).toHaveBeenCalledTimes(1);
+    unsub();
   });
 
   test("updateQueue updates queue, order, and nowPlaying atomically and resets on empty queue", () => {
@@ -214,5 +243,155 @@ describe("TrackPlayerStore Unit & Stress Tests", () => {
 
     store.updateShuffleMode(true);
     expect(store.getEffectivePlaybackOrderSnapshot()).toEqual([1, 0]);
+  });
+
+  test("updateProgress only notifies subscribeProgress listeners, not general store subscribers", () => {
+    const general = jest.fn();
+    const progress = jest.fn();
+    const unsubGeneral = store.subscribe(general);
+    const unsubProgress = store.subscribeProgress(progress);
+
+    store.updateProgress(5, 15, 60);
+    expect(progress).toHaveBeenCalledTimes(1);
+    expect(general).not.toHaveBeenCalled();
+
+    store.updateVolume(0.5);
+    expect(general).toHaveBeenCalledTimes(1);
+    expect(progress).toHaveBeenCalledTimes(1);
+
+    unsubGeneral();
+    unsubProgress();
+  });
+
+  test("resetForStop, updateActiveMetadata, and updateQueue guards handle no-op and index-change cases", () => {
+    const general = jest.fn();
+    const progress = jest.fn();
+    const unsubGeneral = store.subscribe(general);
+    const unsubProgress = store.subscribeProgress(progress);
+
+    // Already idle & empty: resetForStop is a no-op
+    store.resetForStop();
+    expect(general).not.toHaveBeenCalled();
+    expect(progress).not.toHaveBeenCalled();
+
+    // Dirty progress & queue: resetForStop clears both and notifies both listener sets
+    store.updateQueue(
+      [
+        { id: "a", uri: "a.mp3" },
+        { id: "b", uri: "b.mp3" },
+      ],
+      [0, 1],
+      0,
+    );
+    store.updateProgress(12, 24, 60);
+    store.updateActiveMetadata({ title: "Override A", artist: "Artist A" });
+    general.mockClear();
+    progress.mockClear();
+
+    // Identical merged metadata does not notify
+    store.updateActiveMetadata({ title: "Override A", artist: "Artist A" });
+    expect(general).not.toHaveBeenCalled();
+
+    // Toggling isFavorite alone MUST notify and preserve other fields
+    store.updateActiveMetadata({ isFavorite: true });
+    expect(general).toHaveBeenCalledTimes(1);
+    expect(store.getActiveMetadataSnapshot()).toEqual({
+      title: "Override A",
+      artist: "Artist A",
+      isFavorite: true,
+    });
+    general.mockClear();
+    store.updateActiveMetadata({ isFavorite: true });
+    expect(general).not.toHaveBeenCalled();
+    store.updateActiveMetadata({ isFavorite: false });
+    expect(general).toHaveBeenCalledTimes(1);
+    expect(store.getActiveMetadataSnapshot()?.isFavorite).toBe(false);
+    general.mockClear();
+
+    // Changing currentIndex via updateQueue clears activeMetadata
+    store.updateQueue(
+      [
+        { id: "a", uri: "a.mp3" },
+        { id: "b", uri: "b.mp3" },
+      ],
+      [0, 1],
+      1,
+    );
+    expect(store.getActiveMetadataSnapshot()).toBeNull();
+    expect(general).toHaveBeenCalledTimes(1);
+
+    // Emptying queue with dirty progress notifies progress listeners too
+    general.mockClear();
+    progress.mockClear();
+    store.updateQueue([], [], -1);
+    expect(general).toHaveBeenCalledTimes(1);
+    expect(progress).toHaveBeenCalledTimes(1);
+    expect(store.getProgressSnapshot()).toEqual({ position: 0, buffered: 0, duration: 0 });
+
+    // Dirty state + dirty progress: resetForStop clears both and notifies both listener sets
+    store.updateQueue([{ id: "x", uri: "x.mp3" }], [0], 0);
+    store.updateIsPlaying(true);
+    store.updatePlaybackState(PlaybackState.Ready);
+    store.updateProgress(15, 30, 90);
+    general.mockClear();
+    progress.mockClear();
+    store.resetForStop();
+    expect(general).toHaveBeenCalledTimes(1);
+    expect(progress).toHaveBeenCalledTimes(1);
+    expect(store.getQueueSnapshot()).toEqual([]);
+    expect(store.getIsPlayingSnapshot()).toBe(false);
+    expect(store.getPlaybackStateSnapshot()).toBe(PlaybackState.Idle);
+    expect(store.getProgressSnapshot()).toEqual({ position: 0, buffered: 0, duration: 0 });
+
+    // resetForStop with only state dirty (progress already 0) notifies only general listeners
+    store.updateIsPlaying(true);
+    general.mockClear();
+    progress.mockClear();
+    store.resetForStop();
+    expect(general).toHaveBeenCalledTimes(1);
+    expect(progress).not.toHaveBeenCalled();
+
+    unsubGeneral();
+    unsubProgress();
+  });
+
+  test("isolates errors in progress and sleep-timer tick listeners and clears tick interval on reset", () => {
+    jest.useFakeTimers();
+    const consoleErrorSpy = jest.spyOn(console, "error").mockImplementation(() => {});
+    const clearIntervalSpy = jest.spyOn(globalThis, "clearInterval");
+    try {
+      const badProgress = jest.fn(() => {
+        throw new Error("progress boom");
+      });
+      const goodProgress = jest.fn();
+      const unsubBadP = store.subscribeProgress(badProgress);
+      const unsubGoodP = store.subscribeProgress(goodProgress);
+      expect(() => store.updateProgress(1, 2, 10)).not.toThrow();
+      expect(badProgress).toHaveBeenCalledTimes(1);
+      expect(goodProgress).toHaveBeenCalledTimes(1);
+      unsubBadP();
+      unsubGoodP();
+
+      const badTick = jest.fn(() => {
+        throw new Error("tick boom");
+      });
+      const goodTick = jest.fn();
+      store.subscribeSleepTimerTick(badTick);
+      store.subscribeSleepTimerTick(goodTick);
+      jest.advanceTimersByTime(1_000);
+      expect(badTick).toHaveBeenCalledTimes(1);
+      expect(goodTick).toHaveBeenCalledTimes(1);
+
+      // reset() clears active sleep timer tick interval and removes tick listeners
+      clearIntervalSpy.mockClear();
+      store.reset();
+      expect(clearIntervalSpy).toHaveBeenCalledTimes(1);
+      jest.advanceTimersByTime(2_000);
+      expect(goodTick).toHaveBeenCalledTimes(1);
+    } finally {
+      clearIntervalSpy.mockRestore();
+      consoleErrorSpy.mockRestore();
+      jest.useRealTimers();
+    }
   });
 });

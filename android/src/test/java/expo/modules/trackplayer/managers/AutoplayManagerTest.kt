@@ -4,6 +4,7 @@ import androidx.annotation.OptIn
 import androidx.media3.common.MediaItem
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.source.MediaSource
 import androidx.media3.exoplayer.source.preload.DefaultPreloadManager
 import expo.modules.trackplayer.models.AudioSource
 import expo.modules.trackplayer.models.LoopMode
@@ -31,7 +32,14 @@ class AutoplayManagerTest {
     private val promoted = mutableListOf<Triple<AudioSource, MediaItem, Boolean>>()
     private var bufferingWaitCount = 0
     private var waitEndedWithoutTrackCount = 0
-    private var createMediaItemOverride: (AudioSource) -> MediaItem? = { mockMediaItem }
+    private var createMediaItemOverride: (AudioSource) -> MediaItem? = { source ->
+        MediaItem.Builder().setMediaId(source.id ?: source.uri ?: "").setTag(Any()).build()
+    }
+    private var lastScheduledDelayMs: Long? = null
+    private var scheduledWaitAction: (() -> Unit)? = null
+    private var waitCancelledCount = 0
+    private var startPromotedCalls = mutableListOf<Pair<Int, ExoPlayer>>()
+    private var useStartPromotedCallback = false
 
     private lateinit var manager: AutoplayManager
 
@@ -39,7 +47,7 @@ class AutoplayManagerTest {
     fun setUp() {
         preloadManager = mock(DefaultPreloadManager::class.java)
         player = mock(ExoPlayer::class.java)
-        mockMediaItem = mock(MediaItem::class.java)
+        mockMediaItem = MediaItem.Builder().setMediaId("mock").setTag(Any()).build()
         `when`(player.mediaItemCount).thenReturn(2)
         `when`(player.currentMediaItemIndex).thenReturn(1)
         `when`(player.playbackState).thenReturn(ExoPlayer.STATE_READY)
@@ -48,7 +56,14 @@ class AutoplayManagerTest {
         promoted.clear()
         bufferingWaitCount = 0
         waitEndedWithoutTrackCount = 0
-        createMediaItemOverride = { mockMediaItem }
+        lastScheduledDelayMs = null
+        scheduledWaitAction = null
+        waitCancelledCount = 0
+        startPromotedCalls.clear()
+        useStartPromotedCallback = false
+        createMediaItemOverride = { source ->
+            MediaItem.Builder().setMediaId(source.id ?: source.uri ?: "").setTag(Any()).build()
+        }
 
         manager =
             AutoplayManager(
@@ -60,6 +75,20 @@ class AutoplayManagerTest {
                 },
                 onEmitBufferingForWait = { bufferingWaitCount++ },
                 onWaitEndedWithoutTrack = { waitEndedWithoutTrackCount++ },
+                onStartPromotedTrack = { idx, p ->
+                    if (useStartPromotedCallback) {
+                        startPromotedCalls.add(idx to p)
+                    } else {
+                        p.seekToDefaultPosition(idx)
+                        p.prepare()
+                        p.play()
+                    }
+                },
+                schedule = { delayMs, action ->
+                    lastScheduledDelayMs = delayMs
+                    scheduledWaitAction = action
+                    { waitCancelledCount++ }
+                },
             )
     }
 
@@ -113,10 +142,15 @@ class AutoplayManagerTest {
         assertEquals(AutoplayManager.State.REQUESTED, manager.state)
         assertNull(manager.pendingSource)
 
+        createMediaItemOverride = { mockMediaItem }
         manager.setAutoplayTrack(reqId, rec, player)
         assertEquals(AutoplayManager.State.PRELOADING, manager.state)
         assertEquals("rec", manager.pendingSource?.id)
         verify(preloadManager).add(mockMediaItem, 0)
+
+        // Duplicate call with same reqId after entering PRELOADING is ignored
+        manager.setAutoplayTrack(reqId, track("dup"), player)
+        assertEquals("rec", manager.pendingSource?.id)
     }
 
     @Test
@@ -151,6 +185,7 @@ class AutoplayManagerTest {
 
     @Test
     fun commitWindowStagesTailItem_rollbackRemovesIt_andTransitionPromotes() {
+        createMediaItemOverride = { mockMediaItem }
         val reqId = requestAutoplay()
         manager.setAutoplayTrack(reqId, track("rec"), player)
         assertEquals(AutoplayManager.State.PRELOADING, manager.state)
@@ -173,9 +208,11 @@ class AutoplayManagerTest {
         )
         assertEquals(AutoplayManager.State.STAGED, manager.state)
         assertTrue(manager.isStagedItem(2))
+        assertTrue(manager.isStagedMediaItem(mockMediaItem))
+        assertFalse(manager.isStagedMediaItem(null))
         verify(player).addMediaItem(2, mockMediaItem)
 
-        // Seek back beyond 3s -> rolls back staged item
+        // Seek back beyond 3s -> rolls back staged item while keeping preload warm
         `when`(player.mediaItemCount).thenReturn(3)
         manager.onProgress(
             positionMs = 6_000L,
@@ -185,9 +222,11 @@ class AutoplayManagerTest {
         )
         assertEquals(AutoplayManager.State.PRELOADING, manager.state)
         verify(player).removeMediaItem(2)
+        verify(preloadManager, never()).remove(mockMediaItem)
 
         // Stage again and transition gaplessly
         `when`(player.mediaItemCount).thenReturn(2)
+        clearInvocations(player)
         manager.onProgress(
             positionMs = 9_000L,
             durationMs = 10_000L,
@@ -195,9 +234,12 @@ class AutoplayManagerTest {
             player = player,
         )
         assertEquals(AutoplayManager.State.STAGED, manager.state)
+        verify(player).addMediaItem(2, mockMediaItem)
 
-        manager.onStagedItemTransitioned()
+        manager.onStagedItemTransitioned(player)
         assertEquals(AutoplayManager.State.INACTIVE, manager.state)
+        assertFalse(manager.isStagedItem(2))
+        assertNull(manager.pendingSource)
         assertEquals(1, promoted.size)
         assertEquals("rec", promoted[0].first.id)
         assertTrue(promoted[0].third)
@@ -217,10 +259,13 @@ class AutoplayManagerTest {
         // Queue ended fallback while preloading
         val req2 = requestAutoplay()
         manager.setAutoplayTrack(req2, track("rec2"), player)
+        clearInvocations(player)
         assertTrue(manager.onQueueEndedFallback(player))
         assertEquals(2, promoted.size)
+        assertEquals("rec2", promoted[1].first.id)
+        assertFalse(promoted[1].third)
 
-        // Staged item with manual next seeks directly to the staged slot and plays
+        // Staged item with manual next seeks directly without prepare() and respects playWhenReady
         val req3 = requestAutoplay()
         manager.setAutoplayTrack(req3, track("rec3"), player)
         manager.onProgress(
@@ -230,14 +275,24 @@ class AutoplayManagerTest {
             player = player,
         )
         `when`(player.mediaItemCount).thenReturn(3)
+        `when`(player.playWhenReady).thenReturn(true)
         clearInvocations(player)
         assertTrue(manager.onManualNext(player))
         verify(player).seekToDefaultPosition(2)
+        verify(player, never()).prepare()
         verify(player).play()
+
+        // When paused (playWhenReady == false), manual next seeks without calling play()
+        `when`(player.playWhenReady).thenReturn(false)
+        clearInvocations(player)
+        assertTrue(manager.onManualNext(player))
+        verify(player).seekToDefaultPosition(2)
+        verify(player, never()).play()
     }
 
     @Test
     fun cancelWhenStaged_rollsBackRemovesPreloadAndResetsState() {
+        createMediaItemOverride = { mockMediaItem }
         val reqId = requestAutoplay()
         manager.setAutoplayTrack(reqId, track("rec"), player)
         manager.onProgress(
@@ -250,6 +305,7 @@ class AutoplayManagerTest {
 
         manager.cancel(player)
         assertEquals(AutoplayManager.State.INACTIVE, manager.state)
+        assertFalse(manager.isStagedItem(2))
         assertNull(manager.pendingSource)
         verify(player).removeMediaItem(2)
         verify(preloadManager).remove(mockMediaItem)
@@ -271,7 +327,7 @@ class AutoplayManagerTest {
         assertFalse(manager.isStagedItem(0))
 
         // Transition when nothing is staged is a safe no-op
-        manager.onStagedItemTransitioned()
+        manager.onStagedItemTransitioned(player)
         assertTrue(promoted.isEmpty())
 
         val reqId = requestAutoplay()
@@ -327,15 +383,75 @@ class AutoplayManagerTest {
         manager.onManualNext(player)
         manager.setAutoplayTrack(req3, track("instant"), player)
         assertEquals(2, trackEvents().size)
+        assertEquals("instant", promoted.last().first.id)
+        assertEquals(AutoplayManager.State.INACTIVE, manager.state)
 
         // Staged transition emits null before promoting
         manager.bumpQueueVersion()
         val req4 = requestAutoplay()
         manager.setAutoplayTrack(req4, track("staged-rec"), player)
         manager.onProgress(9_000L, 10_000L, true, player)
-        manager.onStagedItemTransitioned()
+        manager.onStagedItemTransitioned(player)
         assertEquals(4, trackEvents().size)
         assertEquals("staged-rec", trackEvents()[2].track?.id)
         assertNull(trackEvents()[3].track)
+    }
+
+    @Test
+    fun queueEndedWhileRequested_entersWaitingForNextAndRecordsWait() {
+        val req = requestAutoplay()
+        assertEquals(AutoplayManager.State.REQUESTED, manager.state)
+        clearInvocations(player)
+        assertTrue(manager.onQueueEndedFallback(player))
+        verify(player, never()).pause()
+        assertEquals(AutoplayManager.State.WAITING_FOR_NEXT, manager.state)
+        assertEquals(1, bufferingWaitCount)
+        assertEquals(AutoplayManager.NEXT_WAIT_TIMEOUT_MS, lastScheduledDelayMs)
+
+        manager.setAutoplayTrack(req, null, player)
+        assertEquals(AutoplayManager.State.INACTIVE, manager.state)
+        assertEquals(1, waitEndedWithoutTrackCount)
+        assertEquals(1, waitCancelledCount)
+    }
+
+    @Test
+    fun waitTimeout_endsPlayback_andPreloadedMediaSourceUsesAddMediaSource_andStartPromotedCallback() {
+        val req = requestAutoplay()
+        assertTrue(manager.onManualNext(player))
+        verify(player).pause()
+        assertEquals(AutoplayManager.NEXT_WAIT_TIMEOUT_MS, lastScheduledDelayMs)
+        scheduledWaitAction?.invoke()
+        assertEquals(AutoplayManager.State.INACTIVE, manager.state)
+        assertEquals(1, waitEndedWithoutTrackCount)
+        // Late response after timeout is ignored
+        manager.setAutoplayTrack(req, track("too-late"), player)
+        assertTrue(promoted.isEmpty())
+
+        // Preloaded MediaSource path uses player.addMediaSource and onStartPromotedTrack callback
+        val mockSource = mock(MediaSource::class.java)
+        `when`(preloadManager.getMediaSource(mockMediaItem)).thenReturn(mockSource)
+        createMediaItemOverride = { mockMediaItem }
+        useStartPromotedCallback = true
+        val req2 = requestAutoplay()
+        manager.setAutoplayTrack(req2, track("prepared"), player)
+        assertTrue(manager.onManualNext(player))
+        verify(player).addMediaSource(2, mockSource)
+        assertEquals(1, startPromotedCalls.size)
+        assertEquals(2, startPromotedCalls[0].first)
+
+        // release() clears preload and calls preloadManager.release()
+        manager.release()
+        verify(preloadManager).release()
+    }
+
+    @Test
+    fun setAutoplayTrack_whileEndedAndPlayWhenReady_promotesImmediately() {
+        `when`(player.playbackState).thenReturn(ExoPlayer.STATE_ENDED)
+        `when`(player.playWhenReady).thenReturn(true)
+        val req = requestAutoplay()
+        manager.setAutoplayTrack(req, track("auto-now"), player)
+        assertEquals(AutoplayManager.State.INACTIVE, manager.state)
+        assertEquals(1, promoted.size)
+        assertEquals("auto-now", promoted[0].first.id)
     }
 }

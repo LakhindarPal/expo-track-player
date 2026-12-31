@@ -1,18 +1,18 @@
 package expo.modules.trackplayer.service
 
-import android.app.NotificationChannel
-import android.app.NotificationManager
 import android.app.PendingIntent
-import android.content.Context
 import android.content.Intent
-import android.content.pm.ServiceInfo
-import android.media.AudioManager
-import android.os.Build
 import android.os.Bundle
+import android.os.Handler
 import android.os.IBinder
+import android.os.Looper
 import androidx.annotation.OptIn
-import androidx.core.app.NotificationCompat
-import androidx.media3.common.ForwardingPlayer
+import androidx.core.net.toUri
+import androidx.media3.common.C
+import androidx.media3.common.ForwardingSimpleBasePlayer
+import androidx.media3.common.HeartRating
+import androidx.media3.common.MediaItem
+import androidx.media3.common.MediaMetadata
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.session.CommandButton
@@ -21,152 +21,68 @@ import androidx.media3.session.MediaLibraryService
 import androidx.media3.session.MediaLibraryService.MediaLibrarySession
 import androidx.media3.session.MediaSession
 import androidx.media3.session.SessionCommand
-import expo.modules.kotlin.AppContext
+import androidx.media3.session.SessionCommands
+import com.google.common.util.concurrent.Futures
+import com.google.common.util.concurrent.ListenableFuture
 import expo.modules.trackplayer.managers.BrowseTreeRepository
+import expo.modules.trackplayer.models.AudioSource
 import expo.modules.trackplayer.models.Metadata
 import expo.modules.trackplayer.models.RemoteCommandType
 import expo.modules.trackplayer.models.RemoteControlConfig
-import expo.modules.trackplayer.models.SetQueueOptions
 import expo.modules.trackplayer.models.TrackPlayerEvent
 import expo.modules.trackplayer.player.AudioPlaylist
-import expo.modules.trackplayer.player.LockScreenPlayable
-import java.lang.ref.WeakReference
-import kotlinx.coroutines.launch
 
 @OptIn(UnstableApi::class)
 class TrackPlayerService : MediaLibraryService() {
-    private lateinit var audioManager: AudioManager
     private val binder = AudioPlaybackServiceBinder(this)
     internal var mediaSession: MediaLibrarySession? = null
-    internal var sessionMetadataPlayer: MetadataInjectingPlayer? = null
+    internal var sessionPlayer: TrackSessionPlayer? = null
     internal var currentMetadata: Metadata? = null
-    internal var currentPlayable: LockScreenPlayable? = null
+    internal var currentPlayable: AudioPlaylist? = null
     internal var currentOptions: RemoteControlConfig? = null
 
-    private var weakContext: WeakReference<AppContext>? = null
-    internal var appContext: AppContext?
-        get() = weakContext?.get()
-        set(value) {
-            weakContext = value?.let(::WeakReference)
-        }
-
-    var playsInSilentMode = true
     private var playbackListener: Player.Listener? = null
+    private val mainHandler = Handler(Looper.getMainLooper())
 
     private val browseTreeListener: () -> Unit = {
-        mediaSession?.notifyChildrenChanged(BrowseTreeRepository.ROOT_ID, Int.MAX_VALUE, null)
+        mediaSession?.notifyChildrenChanged(
+            BrowseTreeRepository.ROOT_ID,
+            BrowseTreeRepository.getChildren(BrowseTreeRepository.ROOT_ID).size,
+            null,
+        )
+    }
+
+    private fun runOnMain(block: () -> Unit) {
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            block()
+        } else {
+            mainHandler.post(block)
+        }
     }
 
     override fun onCreate() {
         super.onCreate()
-        audioManager = getSystemService(AUDIO_SERVICE) as AudioManager
         setMediaNotificationProvider(
             DefaultMediaNotificationProvider.Builder(this)
                 .setChannelId(CHANNEL_ID)
                 .setNotificationId(NOTIFICATION_ID)
                 .build()
         )
-        ensurePlaceholderForegroundNotification()
         BrowseTreeRepository.addChangeListener(browseTreeListener)
     }
 
-    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        ensurePlaceholderForegroundNotification()
-        val currentPlayer = currentPlayable?.player
-        val context = appContext
-        if (currentPlayer == null || context == null) {
-            stopForeground(STOP_FOREGROUND_REMOVE)
-            stopSelf(startId)
-            return START_NOT_STICKY
-        }
-
-        context.mainQueue.launch {
-            when (intent?.action) {
-                ACTION_PLAY ->
-                    if (shouldPlayInSilentMode()) {
-                        currentPlayable?.emitRemoteEvent(TrackPlayerEvent.RemotePlay)
-                        currentPlayer.play()
-                    }
-                ACTION_PAUSE -> {
-                    currentPlayable?.emitRemoteEvent(TrackPlayerEvent.RemotePause)
-                    currentPlayer.pause()
-                }
-                ACTION_TOGGLE ->
-                    if (currentPlayer.isPlaying) {
-                        currentPlayable?.emitRemoteEvent(TrackPlayerEvent.RemotePause)
-                        currentPlayer.pause()
-                    } else if (shouldPlayInSilentMode()) {
-                        currentPlayable?.emitRemoteEvent(TrackPlayerEvent.RemotePlay)
-                        currentPlayer.play()
-                    }
-                ACTION_STOP -> stopPlayback()
-                ACTION_SEEK_FORWARD -> seekForward()
-                ACTION_SEEK_BACKWARD -> seekBackward()
-                ACTION_NEXT_TRACK -> nextTrack()
-                ACTION_PREVIOUS_TRACK -> previousTrack()
-            }
-        }
-
-        return super.onStartCommand(intent, flags, startId)
-    }
-
-    // Satisfies Android 14+ foreground-start deadline before the MediaLibrarySession is attached.
-    private fun ensurePlaceholderForegroundNotification() {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            val manager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-            if (manager.getNotificationChannel(CHANNEL_ID) == null) {
-                manager.createNotificationChannel(
-                    NotificationChannel(
-                        CHANNEL_ID,
-                        "Playback Controls",
-                        NotificationManager.IMPORTANCE_LOW,
-                    )
-                )
-            }
-        }
-        val notification =
-            NotificationCompat.Builder(this, CHANNEL_ID)
-                .setSmallIcon(androidx.media3.session.R.drawable.media3_icon_circular_play)
-                .setContentTitle("\u200E")
-                .setCategory(NotificationCompat.CATEGORY_TRANSPORT)
-                .setSilent(true)
-                .setShowWhen(false)
-                .build()
-        try {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                startForeground(
-                    NOTIFICATION_ID,
-                    notification,
-                    ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK,
-                )
-            } else {
-                startForeground(NOTIFICATION_ID, notification)
-            }
-        } catch (e: Exception) {
-            appContext
-                ?.jsLogger
-                ?.error(
-                    "[expo-track-player] Failed to promote TrackPlayerService to foreground",
-                    e,
-                )
+    override fun onTaskRemoved(rootIntent: Intent?) {
+        val player = mediaSession?.player
+        if (
+            player == null ||
+                !player.playWhenReady ||
+                player.mediaItemCount == 0 ||
+                player.playbackState == Player.STATE_ENDED
+        ) {
+            currentPlayable?.stop()
+            stopSelf()
         }
     }
-
-    private fun shouldPlayInSilentMode() =
-        playsInSilentMode || audioManager.ringerMode == AudioManager.RINGER_MODE_NORMAL
-
-    private fun createCommandButton(
-        icon: Int,
-        label: String,
-        action: String,
-        slot: Int,
-    ): CommandButton =
-        CommandButton.Builder(icon)
-            .setDisplayName(label)
-            .setEnabled(true)
-            .setSessionCommand(SessionCommand(action, Bundle.EMPTY))
-            .setSlots(slot)
-            .build()
 
     private fun skipIcon(interval: Double, forward: Boolean): Int =
         when (interval.toInt()) {
@@ -180,84 +96,185 @@ class TrackPlayerService : MediaLibraryService() {
             else -> if (forward) CommandButton.ICON_SKIP_FORWARD else CommandButton.ICON_SKIP_BACK
         }
 
-    private fun updateSessionCustomLayout(isPlaying: Boolean) {
+    internal fun isLive(): Boolean =
+        currentOptions?.isLiveStream ?: (currentPlayable?.isLive == true)
+
+    internal fun isFavorite(): Boolean =
+        currentMetadata?.isFavorite ?: (currentPlayable?.isCurrentFavorite == true)
+
+    internal fun buildAvailableSessionCommands(base: SessionCommands): SessionCommands =
+        if (hasCapability(RemoteCommandType.FAVORITE)) {
+            base.buildUpon().add(TOGGLE_FAVORITE_COMMAND).build()
+        } else {
+            base
+        }
+
+    internal fun toggleFavoriteFromRemote() {
+        currentPlayable?.emitEvent(TrackPlayerEvent.RemoteFavorite)
+    }
+
+    private fun hasCapability(capability: RemoteCommandType): Boolean {
+        val caps = currentOptions?.capabilities ?: return true
+        return caps.contains(capability)
+    }
+
+    internal fun buildAvailablePlayerCommands(base: Player.Commands): Player.Commands {
+        val live = isLive()
+        return base
+            .buildUpon()
+            .apply {
+                if (live || !hasCapability(RemoteCommandType.SEEK)) {
+                    remove(Player.COMMAND_SEEK_IN_CURRENT_MEDIA_ITEM)
+                } else {
+                    add(Player.COMMAND_SEEK_IN_CURRENT_MEDIA_ITEM)
+                }
+                if (live || !hasCapability(RemoteCommandType.JUMP_FORWARD)) {
+                    remove(Player.COMMAND_SEEK_FORWARD)
+                } else {
+                    add(Player.COMMAND_SEEK_FORWARD)
+                }
+                if (live || !hasCapability(RemoteCommandType.JUMP_BACKWARD)) {
+                    remove(Player.COMMAND_SEEK_BACK)
+                } else {
+                    add(Player.COMMAND_SEEK_BACK)
+                }
+                if (hasCapability(RemoteCommandType.PREVIOUS) && supportsPreviousTrack()) {
+                    add(Player.COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM)
+                    add(Player.COMMAND_SEEK_TO_PREVIOUS)
+                } else {
+                    remove(Player.COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM)
+                    remove(Player.COMMAND_SEEK_TO_PREVIOUS)
+                }
+                if (hasCapability(RemoteCommandType.NEXT) && supportsNextTrack()) {
+                    add(Player.COMMAND_SEEK_TO_NEXT_MEDIA_ITEM)
+                    add(Player.COMMAND_SEEK_TO_NEXT)
+                } else {
+                    remove(Player.COMMAND_SEEK_TO_NEXT_MEDIA_ITEM)
+                    remove(Player.COMMAND_SEEK_TO_NEXT)
+                }
+                if (hasCapability(RemoteCommandType.STOP)) {
+                    add(Player.COMMAND_STOP)
+                } else {
+                    remove(Player.COMMAND_STOP)
+                }
+                if (!hasCapability(RemoteCommandType.PLAY_PAUSE)) {
+                    remove(Player.COMMAND_PLAY_PAUSE)
+                } else {
+                    add(Player.COMMAND_PLAY_PAUSE)
+                }
+            }
+            .build()
+    }
+
+    internal fun syncSessionStateAndControllers() {
+        sessionPlayer?.refreshState()
+        updateSessionLayout()
         val session = mediaSession ?: return
-        val caps = currentOptions?.capabilities.orEmpty()
-        val hasPrev = caps.contains(RemoteCommandType.PREVIOUS) && supportsPreviousTrack()
-        val hasNext = caps.contains(RemoteCommandType.NEXT) && supportsNextTrack()
-        val hasBack = caps.contains(RemoteCommandType.JUMP_BACKWARD)
-        val hasForward = caps.contains(RemoteCommandType.JUMP_FORWARD)
+        // Media3 freezes commands returned by onConnect() per controller; push updates explicitly.
+        val availableCommands =
+            buildAvailablePlayerCommands(MediaSession.ConnectionResult.DEFAULT_PLAYER_COMMANDS)
+        val availableSessionCommands =
+            buildAvailableSessionCommands(MediaSession.ConnectionResult.DEFAULT_SESSION_COMMANDS)
+        for (controller in session.connectedControllers) {
+            session.setAvailableCommands(
+                controller,
+                availableSessionCommands,
+                availableCommands,
+            )
+        }
+    }
+
+    internal fun updateSessionLayout() {
+        val session = mediaSession ?: return
+        val playable = currentPlayable ?: return
+        val live = isLive()
+        val hasPlayPause = hasCapability(RemoteCommandType.PLAY_PAUSE)
+        val hasPrev = hasCapability(RemoteCommandType.PREVIOUS) && supportsPreviousTrack()
+        val hasNext = hasCapability(RemoteCommandType.NEXT) && supportsNextTrack()
+        val hasBack = !live && hasCapability(RemoteCommandType.JUMP_BACKWARD)
+        val hasForward = !live && hasCapability(RemoteCommandType.JUMP_FORWARD)
+        val hasFavorite = hasCapability(RemoteCommandType.FAVORITE)
+        val fav = isFavorite()
 
         val buttons = buildList {
-            if (hasBack) {
+            if (hasPrev) {
                 add(
-                    createCommandButton(
-                        skipIcon(currentOptions?.backwardInterval ?: 10.0, false),
-                        "Seek Backward",
-                        ACTION_SEEK_BACKWARD,
-                        CommandButton.SLOT_BACK,
-                    )
+                    CommandButton.Builder(CommandButton.ICON_PREVIOUS)
+                        .setDisplayName("Previous Track")
+                        .setPlayerCommand(Player.COMMAND_SEEK_TO_PREVIOUS)
+                        .setSlots(CommandButton.SLOT_BACK)
+                        .build()
                 )
-            } else if (hasPrev) {
+            } else if (hasBack) {
                 add(
-                    createCommandButton(
-                        CommandButton.ICON_PREVIOUS,
-                        "Previous Track",
-                        ACTION_PREVIOUS_TRACK,
-                        CommandButton.SLOT_BACK,
-                    )
+                    CommandButton.Builder(skipIcon(currentOptions?.backwardInterval ?: 10.0, false))
+                        .setDisplayName("Seek Backward")
+                        .setPlayerCommand(Player.COMMAND_SEEK_BACK)
+                        .setSlots(CommandButton.SLOT_BACK)
+                        .build()
                 )
             }
 
-            add(
-                CommandButton.Builder(
-                        if (isPlaying) CommandButton.ICON_PAUSE else CommandButton.ICON_PLAY
-                    )
-                    .setDisplayName(if (isPlaying) "Pause" else "Play")
-                    .setEnabled(true)
-                    .setPlayerCommand(Player.COMMAND_PLAY_PAUSE)
-                    .setSlots(CommandButton.SLOT_CENTRAL)
-                    .build()
-            )
-
-            if (hasForward) {
+            if (hasPlayPause) {
+                val showPause = playable.player.playWhenReady
                 add(
-                    createCommandButton(
-                        skipIcon(currentOptions?.forwardInterval ?: 10.0, true),
-                        "Seek Forward",
-                        ACTION_SEEK_FORWARD,
-                        CommandButton.SLOT_FORWARD,
-                    )
-                )
-            } else if (hasNext) {
-                add(
-                    createCommandButton(
-                        CommandButton.ICON_NEXT,
-                        "Next Track",
-                        ACTION_NEXT_TRACK,
-                        CommandButton.SLOT_FORWARD,
-                    )
+                    CommandButton.Builder(
+                            if (showPause) CommandButton.ICON_PAUSE else CommandButton.ICON_PLAY
+                        )
+                        .setDisplayName(if (showPause) "Pause" else "Play")
+                        .setPlayerCommand(Player.COMMAND_PLAY_PAUSE)
+                        .setSlots(CommandButton.SLOT_CENTRAL)
+                        .build()
                 )
             }
 
-            if (hasBack && hasPrev) {
+            if (hasNext) {
                 add(
-                    createCommandButton(
-                        CommandButton.ICON_PREVIOUS,
-                        "Previous Track",
-                        ACTION_PREVIOUS_TRACK,
-                        CommandButton.SLOT_OVERFLOW,
-                    )
+                    CommandButton.Builder(CommandButton.ICON_NEXT)
+                        .setDisplayName("Next Track")
+                        .setPlayerCommand(Player.COMMAND_SEEK_TO_NEXT)
+                        .setSlots(CommandButton.SLOT_FORWARD)
+                        .build()
+                )
+            } else if (hasForward) {
+                add(
+                    CommandButton.Builder(skipIcon(currentOptions?.forwardInterval ?: 10.0, true))
+                        .setDisplayName("Seek Forward")
+                        .setPlayerCommand(Player.COMMAND_SEEK_FORWARD)
+                        .setSlots(CommandButton.SLOT_FORWARD)
+                        .build()
                 )
             }
-            if (hasForward && hasNext) {
+
+            if (hasPrev && hasBack) {
                 add(
-                    createCommandButton(
-                        CommandButton.ICON_NEXT,
-                        "Next Track",
-                        ACTION_NEXT_TRACK,
-                        CommandButton.SLOT_OVERFLOW,
-                    )
+                    CommandButton.Builder(skipIcon(currentOptions?.backwardInterval ?: 10.0, false))
+                        .setDisplayName("Seek Backward")
+                        .setPlayerCommand(Player.COMMAND_SEEK_BACK)
+                        .setSlots(CommandButton.SLOT_OVERFLOW)
+                        .build()
+                )
+            }
+            if (hasNext && hasForward) {
+                add(
+                    CommandButton.Builder(skipIcon(currentOptions?.forwardInterval ?: 10.0, true))
+                        .setDisplayName("Seek Forward")
+                        .setPlayerCommand(Player.COMMAND_SEEK_FORWARD)
+                        .setSlots(CommandButton.SLOT_OVERFLOW)
+                        .build()
+                )
+            }
+
+            if (hasFavorite) {
+                add(
+                    CommandButton.Builder(
+                            if (fav) CommandButton.ICON_HEART_FILLED
+                            else CommandButton.ICON_HEART_UNFILLED
+                        )
+                        .setDisplayName(if (fav) "Remove from Favorites" else "Add to Favorites")
+                        .setSessionCommand(TOGGLE_FAVORITE_COMMAND)
+                        .setSlots(CommandButton.SLOT_OVERFLOW)
+                        .build()
                 )
             }
         }
@@ -265,221 +282,221 @@ class TrackPlayerService : MediaLibraryService() {
         session.setMediaButtonPreferences(buttons)
     }
 
-    private fun resolveSessionPlayer(
-        playable: LockScreenPlayable,
-        options: RemoteControlConfig?,
-    ): Player {
-        val isLive = options?.isLiveStream ?: playable.isLive
-        return object : ForwardingPlayer(playable.player) {
-            override fun play() {
-                playable.emitRemoteEvent(TrackPlayerEvent.RemotePlay)
-                super.play()
-            }
+    internal inner class TrackSessionPlayer(private val playlist: AudioPlaylist) :
+        ForwardingSimpleBasePlayer(playlist.player) {
 
-            override fun pause() {
-                playable.emitRemoteEvent(TrackPlayerEvent.RemotePause)
-                super.pause()
-            }
+        fun refreshState() = invalidateState()
 
-            override fun stop() {
-                playable.emitRemoteEvent(TrackPlayerEvent.RemoteStop)
-                playable.stop()
-            }
-
-            override fun seekToNextMediaItem() {
-                playable.emitRemoteEvent(TrackPlayerEvent.RemoteNext)
-                playable.nextTrack()
-            }
-
-            override fun seekToPreviousMediaItem() {
-                playable.emitRemoteEvent(TrackPlayerEvent.RemotePrevious)
-                playable.previousTrack()
-            }
-
-            override fun seekToNext() {
-                playable.emitRemoteEvent(TrackPlayerEvent.RemoteNext)
-                playable.nextTrack()
-            }
-
-            override fun seekToPrevious() {
-                playable.emitRemoteEvent(TrackPlayerEvent.RemotePrevious)
-                playable.previousTrack()
-            }
-
-            override fun seekTo(positionMs: Long) {
-                playable.emitRemoteEvent(TrackPlayerEvent.RemoteSeek(positionMs / 1000.0))
-                super.seekTo(positionMs)
-            }
-
-            override fun seekTo(mediaItemIndex: Int, positionMs: Long) {
-                playable.emitRemoteEvent(TrackPlayerEvent.RemoteSeek(positionMs / 1000.0))
-                super.seekTo(mediaItemIndex, positionMs)
-            }
-
-            override fun getAvailableCommands(): Player.Commands =
-                if (isLive)
-                    super.getAvailableCommands()
+        override fun getState(): State {
+            val base = super.getState()
+            val overrideMeta = currentMetadata
+            val mergedMeta =
+                if (overrideMeta != null) {
+                    val itemMeta =
+                        if (base.currentMediaItemIndex in 0 until base.playlist.size) {
+                            base.playlist[base.currentMediaItemIndex].mediaMetadata
+                                ?: MediaMetadata.EMPTY
+                        } else {
+                            MediaMetadata.EMPTY
+                        }
+                    itemMeta
                         .buildUpon()
-                        .remove(Player.COMMAND_SEEK_IN_CURRENT_MEDIA_ITEM)
+                        .apply {
+                            overrideMeta.title?.let(::setTitle)
+                            overrideMeta.artist?.let(::setArtist)
+                            overrideMeta.album?.let(::setAlbumTitle)
+                            overrideMeta.artwork
+                                ?.takeIf { it.isNotBlank() }
+                                ?.let { setArtworkUri(it.toUri()) }
+                            overrideMeta.isFavorite?.let { setUserRating(HeartRating(it)) }
+                        }
                         .build()
-                else super.getAvailableCommands()
+                } else {
+                    null
+                }
+            return base
+                .buildUpon()
+                .setAvailableCommands(buildAvailablePlayerCommands(base.availableCommands))
+                .apply {
+                    if (
+                        mergedMeta != null &&
+                            base.currentMediaItemIndex in 0 until base.playlist.size
+                    ) {
+                        val updatedPlaylist = base.playlist.toMutableList()
+                        val current = updatedPlaylist[base.currentMediaItemIndex]
+                        updatedPlaylist[base.currentMediaItemIndex] =
+                            current.buildUpon().setMediaMetadata(mergedMeta).build()
+                        setPlaylist(updatedPlaylist)
+                    }
+                }
+                .build()
+        }
+
+        override fun handleSetPlayWhenReady(playWhenReady: Boolean): ListenableFuture<*> {
+            if (playWhenReady) {
+                playlist.emitEvent(TrackPlayerEvent.RemotePlay)
+                playlist.play()
+            } else {
+                playlist.emitEvent(TrackPlayerEvent.RemotePause)
+                playlist.pause()
+            }
+            return Futures.immediateVoidFuture()
+        }
+
+        override fun handleStop(): ListenableFuture<*> {
+            playlist.emitEvent(TrackPlayerEvent.RemoteStop)
+            playlist.stop()
+            return Futures.immediateVoidFuture()
+        }
+
+        override fun handleSeek(
+            mediaItemIndex: Int,
+            positionMs: Long,
+            seekCommand: Int,
+        ): ListenableFuture<*> {
+            when (seekCommand) {
+                Player.COMMAND_SEEK_TO_NEXT_MEDIA_ITEM,
+                Player.COMMAND_SEEK_TO_NEXT -> {
+                    playlist.emitEvent(TrackPlayerEvent.RemoteNext)
+                    playlist.next()
+                }
+                Player.COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM,
+                Player.COMMAND_SEEK_TO_PREVIOUS -> {
+                    playlist.emitEvent(TrackPlayerEvent.RemotePrevious)
+                    playlist.previous()
+                }
+                Player.COMMAND_SEEK_FORWARD -> {
+                    val intervalSec = currentOptions?.forwardInterval ?: 10.0
+                    playlist.emitEvent(TrackPlayerEvent.RemoteForward(intervalSec))
+                    playlist.seekForward(intervalSec)
+                }
+                Player.COMMAND_SEEK_BACK -> {
+                    val intervalSec = currentOptions?.backwardInterval ?: 10.0
+                    playlist.emitEvent(TrackPlayerEvent.RemoteBackward(intervalSec))
+                    playlist.seekBackward(intervalSec)
+                }
+                else -> {
+                    if (
+                        seekCommand == Player.COMMAND_SEEK_IN_CURRENT_MEDIA_ITEM &&
+                            positionMs >= 0L &&
+                            positionMs != C.TIME_UNSET
+                    ) {
+                        playlist.emitEvent(TrackPlayerEvent.RemoteSeek(positionMs / 1000.0))
+                    }
+                    return super.handleSeek(mediaItemIndex, positionMs, seekCommand)
+                }
+            }
+            return Futures.immediateVoidFuture()
         }
     }
 
-    private fun rebuildSession(
-        playable: LockScreenPlayable,
-        metadata: Metadata?,
-        options: RemoteControlConfig?,
-    ) {
+    private fun ensureSession(playlist: AudioPlaylist) {
+        if (mediaSession != null && currentPlayable === playlist) {
+            syncSessionStateAndControllers()
+            return
+        }
+        removePlayerListener()
         mediaSession?.let {
             removeSession(it)
             it.release()
         }
-        mediaSession = null
-        sessionMetadataPlayer = null
-
-        appContext?.mainQueue?.launch {
-            val context = appContext?.reactContext ?: return@launch
-            val sessionPlayer =
-                MetadataInjectingPlayer(resolveSessionPlayer(playable, options)).apply {
-                    updateMetadata(metadata)
-                }
-            val sessionBuilder =
-                MediaLibrarySession.Builder(
-                        context,
-                        sessionPlayer,
-                        AudioMediaSessionCallback(this@TrackPlayerService),
-                    )
-                    .setId("ExpoTrackPlayerSession_${playable.player.hashCode()}")
-            packageManager.getLaunchIntentForPackage(packageName)?.let { launchIntent ->
-                val activityIntent =
-                    PendingIntent.getActivity(
-                        context,
-                        0,
-                        launchIntent,
-                        PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
-                    )
-                sessionBuilder.setSessionActivity(activityIntent)
-            }
-            val session = sessionBuilder.build()
-
-            playable.mediaSession.release()
-            playable.mediaSession = session
-            addSession(session)
-            mediaSession = session
-            sessionMetadataPlayer = sessionPlayer
-
-            updateSessionCustomLayout(playable.player.isPlaying)
-            removePlayerListener()
-            addPlayerListener(playable)
+        val wrapped = TrackSessionPlayer(playlist)
+        val sessionBuilder =
+            MediaLibrarySession.Builder(this, wrapped, AudioMediaSessionCallback(this))
+                .setId("ExpoTrackPlayerSession")
+        packageManager.getLaunchIntentForPackage(packageName)?.let { launchIntent ->
+            val activityIntent =
+                PendingIntent.getActivity(
+                    this,
+                    0,
+                    launchIntent,
+                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+                )
+            sessionBuilder.setSessionActivity(activityIntent)
         }
+        val session = sessionBuilder.build()
+        addSession(session)
+        mediaSession = session
+        sessionPlayer = wrapped
+        updateSessionLayout()
+        addPlayerListener(playlist)
     }
 
     internal fun setPlayableOptions(
-        playable: LockScreenPlayable,
+        playlist: AudioPlaylist,
         metadata: Metadata?,
         options: RemoteControlConfig?,
     ) {
-        val isSwitch = playable != currentPlayable
-        if (isSwitch) {
-            removePlayerListener()
-            currentPlayable?.isActiveForLockScreen = false
+        runOnMain {
+            val isSwitch = playlist !== currentPlayable
+            if (isSwitch) {
+                currentPlayable?.isActiveForLockScreen = false
+            }
+            currentPlayable = playlist
+            currentMetadata = metadata
+            currentOptions = options
+            playlist.isActiveForLockScreen = true
+            ensureSession(playlist)
         }
-        currentPlayable = playable
-        currentMetadata = metadata
-        currentOptions = options
-        playable.isActiveForLockScreen = true
-        rebuildSession(playable, metadata, options)
     }
 
-    internal fun setPlayableMetadata(playable: LockScreenPlayable, metadata: Metadata?) {
-        if (playable != currentPlayable || metadata == currentMetadata) return
-        currentMetadata = metadata
-        sessionMetadataPlayer?.updateMetadata(metadata)
+    internal fun setPlayableMetadata(playlist: AudioPlaylist, metadata: Metadata?) {
+        runOnMain {
+            if (playlist !== currentPlayable) return@runOnMain
+            if (
+                currentMetadata?.hasSameContent(metadata) == true ||
+                    (currentMetadata == null && metadata == null)
+            ) {
+                return@runOnMain
+            }
+            currentMetadata = metadata
+            sessionPlayer?.refreshState()
+            updateSessionLayout()
+        }
     }
 
     fun unregisterPlayable() {
-        val playable = currentPlayable
-        playable?.isActiveForLockScreen = false
-        removePlayerListener()
-        currentMetadata = null
-        mediaSession?.let {
-            removeSession(it)
-            it.release()
+        runOnMain {
+            currentPlayable?.isActiveForLockScreen = false
+            removePlayerListener()
+            currentMetadata = null
+            mediaSession?.let {
+                removeSession(it)
+                it.release()
+            }
+            mediaSession = null
+            sessionPlayer = null
+            currentPlayable = null
+            currentOptions = null
+            stopForeground(STOP_FOREGROUND_REMOVE)
         }
-        mediaSession = null
-        sessionMetadataPlayer = null
-        playable?.assignBasicMediaSession()
-        currentPlayable = null
-        stopForeground(STOP_FOREGROUND_REMOVE)
     }
 
     override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaLibrarySession? =
         mediaSession
 
-    override fun onBind(intent: Intent?): IBinder {
-        super.onBind(intent)
-        return binder
-    }
-
-    fun stopPlayback() {
-        currentPlayable?.let {
-            it.emitRemoteEvent(TrackPlayerEvent.RemoteStop)
-            it.stop()
+    override fun onBind(intent: Intent?): IBinder? =
+        if (intent?.action == AudioPlaybackServiceConnection.ACTION_LOCAL_BIND) {
+            binder
+        } else {
+            super.onBind(intent)
         }
-    }
-
-    fun seekForward() {
-        val playable = currentPlayable ?: return
-        val intervalSec = currentOptions?.forwardInterval ?: 10.0
-        playable.emitRemoteEvent(TrackPlayerEvent.RemoteForward(intervalSec))
-        playable.player.seekTo(
-            playable.player.currentPosition + (intervalSec * 1000.0).toLong().coerceAtLeast(100L)
-        )
-    }
-
-    fun seekBackward() {
-        val playable = currentPlayable ?: return
-        val intervalSec = currentOptions?.backwardInterval ?: 10.0
-        playable.emitRemoteEvent(TrackPlayerEvent.RemoteBackward(intervalSec))
-        playable.player.seekTo(
-            (playable.player.currentPosition - (intervalSec * 1000.0).toLong().coerceAtLeast(100L))
-                .coerceAtLeast(0L)
-        )
-    }
-
-    fun nextTrack() {
-        currentPlayable
-            ?.takeIf { it.supportsNextTrack }
-            ?.let {
-                it.emitRemoteEvent(TrackPlayerEvent.RemoteNext)
-                it.nextTrack()
-            }
-    }
-
-    fun previousTrack() {
-        currentPlayable
-            ?.takeIf { it.supportsPreviousTrack }
-            ?.let {
-                it.emitRemoteEvent(TrackPlayerEvent.RemotePrevious)
-                it.previousTrack()
-            }
-    }
 
     fun supportsNextTrack() = currentPlayable?.supportsNextTrack == true
 
     fun supportsPreviousTrack() = currentPlayable?.supportsPreviousTrack == true
 
-    fun supportsStop() = currentOptions?.capabilities?.contains(RemoteCommandType.STOP) == true
+    fun supportsCapability(capability: RemoteCommandType) = hasCapability(capability)
 
-    fun playBrowseSiblings(mediaId: String): Boolean {
-        val (tracks, startIndex) =
-            BrowseTreeRepository.findPlayableSiblings(mediaId) ?: return false
-        val playlist = currentPlayable as? AudioPlaylist ?: return false
-        appContext?.mainQueue?.launch {
-            playlist.setQueue(tracks, SetQueueOptions(startIndex = startIndex, startPlaying = true))
-        }
-        return true
+    fun prepareBrowseItems(mediaId: String): Pair<List<MediaItem>, Int>? {
+        val (tracks, startIndex) = BrowseTreeRepository.findPlayableSiblings(mediaId) ?: return null
+        val playlist = currentPlayable ?: return null
+        val items = playlist.createMediaItems(tracks)
+        if (items.isEmpty()) return null
+        val validSources = items.mapNotNull { it.localConfiguration?.tag as? AudioSource }
+        val safeStart = startIndex.coerceIn(0, validSources.lastIndex)
+        runOnMain { playlist.adoptBrowseQueue(validSources, safeStart) }
+        return items to safeStart
     }
 
     override fun onDestroy() {
@@ -490,43 +507,55 @@ class TrackPlayerService : MediaLibraryService() {
             it.release()
         }
         mediaSession = null
-        sessionMetadataPlayer = null
+        sessionPlayer = null
         currentPlayable = null
         currentMetadata = null
         currentOptions = null
+        stopForeground(STOP_FOREGROUND_REMOVE)
         super.onDestroy()
     }
 
-    private fun addPlayerListener(playable: LockScreenPlayable) {
+    private fun addPlayerListener(playlist: AudioPlaylist) {
         val listener =
             object : Player.Listener {
                 override fun onIsPlayingChanged(isPlaying: Boolean) {
-                    updateSessionCustomLayout(isPlaying)
+                    updateSessionLayout()
+                }
+
+                override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
+                    updateSessionLayout()
+                }
+
+                override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
+                    syncSessionStateAndControllers()
+                }
+
+                override fun onTimelineChanged(
+                    timeline: androidx.media3.common.Timeline,
+                    reason: Int,
+                ) {
+                    syncSessionStateAndControllers()
+                }
+
+                override fun onRepeatModeChanged(repeatMode: Int) {
+                    syncSessionStateAndControllers()
                 }
             }
         playbackListener = listener
-        playable.player.addListener(listener)
+        playlist.player.addListener(listener)
     }
 
     private fun removePlayerListener() {
-        val playable = currentPlayable
+        val playlist = currentPlayable
         val listener = playbackListener ?: return
         playbackListener = null
-        appContext?.mainQueue?.launch { playable?.player?.removeListener(listener) }
+        runOnMain { playlist?.player?.removeListener(listener) }
     }
 
     companion object {
         const val CHANNEL_ID = "expo_track_player_channel"
-        // Matches DefaultMediaNotificationProvider default so Media3 replaces the placeholder
-        // seamlessly.
         private const val NOTIFICATION_ID = 1001
-        const val ACTION_PLAY = "expo.modules.trackplayer.action.PLAY"
-        const val ACTION_PAUSE = "expo.modules.trackplayer.action.PAUSE"
-        const val ACTION_TOGGLE = "expo.modules.trackplayer.action.TOGGLE"
-        const val ACTION_STOP = "expo.modules.trackplayer.action.STOP"
-        const val ACTION_SEEK_FORWARD = "expo.modules.trackplayer.action.SEEK_FORWARD"
-        const val ACTION_SEEK_BACKWARD = "expo.modules.trackplayer.action.SEEK_BACKWARD"
-        const val ACTION_NEXT_TRACK = "expo.modules.trackplayer.action.NEXT_TRACK"
-        const val ACTION_PREVIOUS_TRACK = "expo.modules.trackplayer.action.PREVIOUS_TRACK"
+        const val ACTION_TOGGLE_FAVORITE = "expo.modules.trackplayer.TOGGLE_FAVORITE"
+        val TOGGLE_FAVORITE_COMMAND = SessionCommand(ACTION_TOGGLE_FAVORITE, Bundle.EMPTY)
     }
 }

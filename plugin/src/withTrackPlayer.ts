@@ -1,6 +1,6 @@
 import {
   AndroidConfig,
-  ConfigPlugin,
+  type ConfigPlugin,
   createRunOncePlugin,
   withAndroidManifest,
   withInfoPlist,
@@ -22,19 +22,21 @@ export type Props = {
   enableBackgroundPlayback?: boolean;
   /**
    * Whether to enable Android Auto support.
-   * @default true
+   * Opt-in to avoid Play Store Android Auto review requirements when not implemented.
+   * @default false
    */
   enableAndroidAuto?: boolean;
   /**
    * Whether to enable CarPlay support.
-   * @default true
+   * Requires Apple's `com.apple.developer.carplay-audio` entitlement approval.
+   * @default false
    */
   enableCarPlay?: boolean;
 };
 
 const withTrackPlayer: ConfigPlugin<Props | void> = (
   config,
-  { enableBackgroundPlayback = true, enableAndroidAuto = true, enableCarPlay = true } = {},
+  { enableBackgroundPlayback = true, enableAndroidAuto = false, enableCarPlay = false } = {},
 ) => {
   if (enableAndroidAuto && !enableBackgroundPlayback) {
     console.warn(
@@ -71,10 +73,7 @@ const withTrackPlayer: ConfigPlugin<Props | void> = (
     androidPermissions.push("android.permission.WAKE_LOCK");
   }
 
-  config = AndroidConfig.Permissions.withPermissions(
-    config,
-    androidPermissions.filter(Boolean) as string[],
-  );
+  config = AndroidConfig.Permissions.withPermissions(config, androidPermissions);
 
   config = withAndroidManifest(config, (config) => {
     const application = AndroidConfig.Manifest.getMainApplicationOrThrow(config.modResults);

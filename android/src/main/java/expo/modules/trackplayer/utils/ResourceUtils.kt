@@ -3,7 +3,6 @@ package expo.modules.trackplayer.utils
 import android.content.ContentResolver
 import android.content.Context
 import android.net.Uri
-import java.io.File
 
 internal object ResourceUtils {
     fun isRawResource(uri: Uri): Boolean =
@@ -23,17 +22,13 @@ internal object ResourceUtils {
 
     fun getRawResourceURI(context: Context, file: String): Uri {
         val resId = context.resources.getIdentifier(file, "raw", context.packageName)
-
-        return when {
-            resId == 0 -> Uri.fromFile(File(file))
-
-            else ->
-                Uri.Builder()
-                    .scheme(ContentResolver.SCHEME_ANDROID_RESOURCE)
-                    .authority(context.packageName)
-                    .appendPath("raw")
-                    .appendPath(file)
-                    .build()
+        return if (resId != 0) {
+            Uri.Builder()
+                .scheme(ContentResolver.SCHEME_ANDROID_RESOURCE)
+                .path(resId.toString())
+                .build()
+        } else {
+            Uri.EMPTY
         }
     }
 }

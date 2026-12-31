@@ -17,13 +17,22 @@ globalThis.expo.modules.ExpoModulesCoreJSLogger = {
 
 jest.mock("expo-asset", () => ({
   Asset: {
-    fromModule: jest.fn((uri) => ({ uri, localUri: `local-${uri}` })),
+    fromModule: jest.fn((id) => ({ uri: `uri-${id}`, localUri: `local-${id}` })),
     fromURI: jest.fn((uri) => ({ uri, localUri: uri })),
   },
 }));
 
-jest.mock("expo", () => ({
-  requireNativeView: jest.fn((moduleName, viewName) => viewName ?? moduleName),
-}));
+jest.mock("expo", () => {
+  const React = require("react");
+  return {
+    EventEmitter: jest.requireActual("expo-modules-core").EventEmitter,
+    requireNativeView: jest.fn((moduleName, viewName) => {
+      const name = viewName ?? moduleName;
+      return function MockNativeView(props) {
+        return React.createElement(name, props);
+      };
+    }),
+  };
+});
 
 jest.mock("expo-modules-core", () => jest.requireActual("expo-modules-core"));

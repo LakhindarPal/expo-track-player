@@ -16,25 +16,26 @@ class AudioSource(
     @Field val artwork: String? = null,
     @Field val duration: Double? = null,
     @Field val isLive: Boolean? = null,
+    @Field val isFavorite: Boolean? = null,
     @Field val mimeType: String? = null,
     @Field val expiresAt: Double? = null,
     @Field val extras: Map<String, Any?>? = null,
 ) : Record {
-    fun toEventMap(): Map<String, Any?> =
-        mapOf(
-            "id" to id,
-            "uri" to uri,
-            "headers" to headers,
-            "title" to title,
-            "artist" to artist,
-            "album" to album,
-            "artwork" to artwork,
-            "duration" to duration,
-            "isLive" to isLive,
-            "mimeType" to mimeType,
-            "expiresAt" to expiresAt,
-            "extras" to extras,
-        )
+    fun toEventMap(): Map<String, Any?> = buildMap {
+        id?.let { put("id", it) }
+        uri?.let { put("uri", it) }
+        headers?.let { put("headers", it) }
+        title?.let { put("title", it) }
+        artist?.let { put("artist", it) }
+        album?.let { put("album", it) }
+        artwork?.let { put("artwork", it) }
+        duration?.let { put("duration", it) }
+        isLive?.let { put("isLive", it) }
+        isFavorite?.let { put("isFavorite", it) }
+        mimeType?.let { put("mimeType", it) }
+        expiresAt?.let { put("expiresAt", it) }
+        extras?.let { put("extras", it) }
+    }
 }
 
 @OptimizedRecord
@@ -58,14 +59,23 @@ class Metadata(
     @Field val artist: String? = null,
     @Field val album: String? = null,
     @Field val artwork: String? = null,
+    @Field val isFavorite: Boolean? = null,
 ) : Record {
-    fun toEventMap(): Map<String, Any?> =
-        mapOf(
-            "title" to title,
-            "artist" to artist,
-            "album" to album,
-            "artwork" to artwork,
-        )
+    fun hasSameContent(other: Metadata?): Boolean =
+        other != null &&
+            title == other.title &&
+            artist == other.artist &&
+            album == other.album &&
+            artwork == other.artwork &&
+            isFavorite == other.isFavorite
+
+    fun toEventMap(): Map<String, Any?> = buildMap {
+        title?.let { put("title", it) }
+        artist?.let { put("artist", it) }
+        album?.let { put("album", it) }
+        artwork?.let { put("artwork", it) }
+        isFavorite?.let { put("isFavorite", it) }
+    }
 }
 
 @OptimizedRecord
@@ -99,15 +109,14 @@ class IcyMetadataRecord(
     @Field val url: String? = null,
     @Field val raw: String? = null,
 ) : Record {
-    fun toEventMap(): Map<String, Any?> =
-        mapOf(
-            "title" to title,
-            "artist" to artist,
-            "album" to album,
-            "artwork" to artwork,
-            "url" to url,
-            "raw" to raw,
-        )
+    fun toEventMap(): Map<String, Any?> = buildMap {
+        title?.let { put("title", it) }
+        artist?.let { put("artist", it) }
+        album?.let { put("album", it) }
+        artwork?.let { put("artwork", it) }
+        url?.let { put("url", it) }
+        raw?.let { put("raw", it) }
+    }
 }
 
 @OptimizedRecord
@@ -117,6 +126,5 @@ class BrowseNodeRecord(
     @Field val subtitle: String? = null,
     @Field val artwork: String? = null,
     @Field val track: AudioSource? = null,
-    @Field val extras: Map<String, Any?>? = null,
     @Field val children: List<BrowseNodeRecord>? = null,
 ) : Record

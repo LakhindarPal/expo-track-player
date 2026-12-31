@@ -1,4 +1,4 @@
-import type { EventSubscription } from "expo-modules-core";
+import type { EventSubscription } from "expo";
 
 import type { InternalEventMap, InternalEventName } from "./types/events";
 import type {
@@ -46,6 +46,7 @@ import {
   INTERNAL_PROGRESS_UPDATE,
   INTERNAL_QUEUE_CHANGED,
   INTERNAL_REMOTE_BACKWARD,
+  INTERNAL_REMOTE_FAVORITE,
   INTERNAL_REMOTE_FORWARD,
   INTERNAL_REMOTE_NEXT,
   INTERNAL_REMOTE_PAUSE,
@@ -64,6 +65,7 @@ import {
 } from "./types/events";
 import { PlaybackState, RepeatMode } from "./types/options";
 import {
+  isPlainObject,
   resolveBrowseTree,
   resolveMetadata,
   resolveSource,
@@ -96,6 +98,7 @@ export interface EventPayloadMap {
   [Event.RemoteForward]: RemoteForwardEvent;
   [Event.RemoteBackward]: RemoteBackwardEvent;
   [Event.RemoteStop]: void;
+  [Event.RemoteFavorite]: void;
 }
 
 const eventListeners: { [K in Event]: Set<(data: EventPayloadMap[K]) => void> } = {
@@ -122,6 +125,7 @@ const eventListeners: { [K in Event]: Set<(data: EventPayloadMap[K]) => void> } 
   [Event.RemoteForward]: new Set(),
   [Event.RemoteBackward]: new Set(),
   [Event.RemoteStop]: new Set(),
+  [Event.RemoteFavorite]: new Set(),
 };
 
 const VALID_REPEAT_MODES = new Set<string>(Object.values(RepeatMode));
@@ -131,14 +135,16 @@ type VoidInternalRemoteEventName =
   | typeof INTERNAL_REMOTE_PAUSE
   | typeof INTERNAL_REMOTE_NEXT
   | typeof INTERNAL_REMOTE_PREVIOUS
-  | typeof INTERNAL_REMOTE_STOP;
+  | typeof INTERNAL_REMOTE_STOP
+  | typeof INTERNAL_REMOTE_FAVORITE;
 
 type VoidPublicEvent =
   | typeof Event.RemotePlay
   | typeof Event.RemotePause
   | typeof Event.RemoteNext
   | typeof Event.RemotePrevious
-  | typeof Event.RemoteStop;
+  | typeof Event.RemoteStop
+  | typeof Event.RemoteFavorite;
 
 const SIMPLE_REMOTE_EVENTS: readonly (readonly [VoidInternalRemoteEventName, VoidPublicEvent])[] = [
   [INTERNAL_REMOTE_PLAY, Event.RemotePlay],
@@ -146,26 +152,26 @@ const SIMPLE_REMOTE_EVENTS: readonly (readonly [VoidInternalRemoteEventName, Voi
   [INTERNAL_REMOTE_NEXT, Event.RemoteNext],
   [INTERNAL_REMOTE_PREVIOUS, Event.RemotePrevious],
   [INTERNAL_REMOTE_STOP, Event.RemoteStop],
+  [INTERNAL_REMOTE_FAVORITE, Event.RemoteFavorite],
 ];
 
 const isFiniteNumber = (v: unknown): v is number => typeof v === "number" && Number.isFinite(v);
 const isNonNegInt = (v: unknown): v is number => isFiniteNumber(v) && Number.isInteger(v) && v >= 0;
 const clamp = (v: number, min: number, max: number): number => Math.max(min, Math.min(max, v));
-const normIndex = (v: unknown): number =>
-  isFiniteNumber(v) && Number.isInteger(v) ? Math.max(0, v) : 0;
+const normIndex = (v: unknown): number => (isFiniteNumber(v) ? Math.max(0, Math.floor(v)) : 0);
 
 function emit<K extends Event>(event: K, payload: EventPayloadMap[K]): void {
-  eventListeners[event].forEach((cb) => {
+  for (const cb of Array.from(eventListeners[event])) {
     try {
       cb(payload);
     } catch (err) {
       console.error(`[expo-track-player] Error in listener for ${event}:`, err);
     }
-  });
+  }
 }
 
 function resolveAndValidateTrack(method: string, track: Track): Track | null {
-  if (!track) {
+  if (!isPlainObject(track)) {
     console.warn(`[expo-track-player] ${method} expected a track object`);
     return null;
   }
@@ -175,6 +181,42 @@ function resolveAndValidateTrack(method: string, track: Track): Track | null {
     return null;
   }
   return resolved;
+}
+
+function resolveAndValidateTracks(method: string, tracks: Track[]): Track[] | null {
+  if (!Array.isArray(tracks)) {
+    console.warn(`[expo-track-player] ${method} expected an array of tracks`);
+    return null;
+  }
+  const valid: Track[] = [];
+  for (const item of tracks) {
+    const resolved = resolveSource(item);
+    if (resolved) {
+      valid.push(resolved);
+    } else {
+      console.warn(`[expo-track-player] ${method} expected a valid track object`);
+    }
+  }
+  if (tracks.length > 0 && valid.length === 0) {
+    return null;
+  }
+  return valid;
+}
+
+function cloneTrackForSnapshot(track: Track): Track {
+  let extras = track.extras;
+  if (extras) {
+    try {
+      extras = structuredClone(extras);
+    } catch {
+      extras = { ...extras };
+    }
+  }
+  return {
+    ...track,
+    ...(track.headers ? { headers: { ...track.headers } } : {}),
+    ...(extras ? { extras } : {}),
+  };
 }
 
 function isValidPermutation(order: unknown, length: number): order is number[] {
@@ -192,13 +234,11 @@ function isValidPermutation(order: unknown, length: number): order is number[] {
 }
 
 function isTrackLike(item: unknown): item is Track {
-  if (!item || typeof item !== "object" || Array.isArray(item)) {
+  if (!isPlainObject(item)) {
     return false;
   }
-  const candidate = item as Record<string, unknown>;
   return (
-    typeof candidate.id === "string" &&
-    (typeof candidate.uri === "string" || typeof candidate.uri === "number")
+    typeof item.id === "string" && (typeof item.uri === "string" || typeof item.uri === "number")
   );
 }
 
@@ -257,61 +297,120 @@ function registerInternalListeners(): EventSubscription {
   });
 
   on(INTERNAL_TRACK_CHANGED, (event) => {
-    const previousIndex = store.getNowPlayingSnapshot();
+    const storeIndex = store.getNowPlayingSnapshot();
     const queue = store.getQueueSnapshot();
+    const currentTrack = event.track >= 0 ? (queue[event.track] ?? null) : null;
+    const prevSnapshot = pendingPrevious;
+    pendingPrevious = null;
+    const usePending =
+      prevSnapshot !== null &&
+      prevSnapshot.expectedCurrentIndex === event.track &&
+      prevSnapshot.expectedTrackId === (currentTrack?.id ?? null);
+    const previousIndex = usePending ? prevSnapshot.previousIndex : storeIndex;
+    const previousTrack = usePending
+      ? prevSnapshot.previousTrack
+      : previousIndex >= 0
+        ? (queue[previousIndex] ?? null)
+        : null;
+
     const reason = event.reason ?? "completed";
     store.updateNowPlaying(event.track, reason !== "moved");
     emit(Event.TrackChanged, {
       previousIndex,
-      previousTrack: previousIndex >= 0 ? (queue[previousIndex] ?? null) : null,
+      previousTrack,
       currentIndex: event.track,
-      currentTrack: event.track >= 0 ? (queue[event.track] ?? null) : null,
+      currentTrack,
       reason,
     });
   });
 
   on(INTERNAL_QUEUE_CHANGED, (event) => {
+    const prevIndex = store.getNowPlayingSnapshot();
+    const prevQueue = store.getQueueSnapshot();
+    const prevTrack = prevIndex >= 0 ? (prevQueue[prevIndex] ?? null) : null;
+
     store.updateQueue(event.tracks, event.playbackOrder, event.currentIndex);
+
+    const nextIndex = store.getNowPlayingSnapshot();
+    const nextTrack = nextIndex >= 0 ? (event.tracks[nextIndex] ?? null) : null;
+    if (
+      prevIndex !== nextIndex ||
+      prevTrack?.id !== nextTrack?.id ||
+      prevTrack?.uri !== nextTrack?.uri
+    ) {
+      pendingPrevious = {
+        previousIndex: prevIndex,
+        previousTrack: prevTrack,
+        expectedCurrentIndex: nextIndex,
+        expectedTrackId: nextTrack?.id ?? null,
+      };
+    } else {
+      pendingPrevious = null;
+    }
+
     emit(Event.QueueChanged, {
-      queue: event.tracks,
-      playbackOrder: event.playbackOrder ?? [],
+      queue: [...event.tracks],
+      playbackOrder:
+        event.playbackOrder ??
+        (store.getShuffleModeSnapshot() ? [] : event.tracks.map((_, i) => i)),
       reason: event.reason ?? "add",
     });
   });
 
-  on(INTERNAL_SHUFFLE_MODE_CHANGED, (e) => {
-    const previousEnabled = store.getShuffleModeSnapshot();
-    store.updateShuffleMode(e.isShuffleEnabled);
-    store.updatePlaybackOrder(e.playbackOrder);
-    const currentEnabled = store.getShuffleModeSnapshot();
-    if (previousEnabled !== currentEnabled) {
-      emit(Event.ShuffleModeChanged, { previousEnabled, currentEnabled });
+  const emitIfChanged = <T, K extends Event>(
+    getPrev: () => T,
+    apply: () => void,
+    getNext: () => T,
+    event: K,
+    toPayload: (previous: T, current: T) => EventPayloadMap[K],
+  ): void => {
+    const prev = getPrev();
+    apply();
+    const next = getNext();
+    if (prev !== next) {
+      emit(event, toPayload(prev, next));
     }
-  });
-  on(INTERNAL_REPEAT_MODE_CHANGED, (event) => {
-    const previousMode = store.getRepeatModeSnapshot();
-    store.updateRepeatMode(event.repeatMode);
-    const currentMode = store.getRepeatModeSnapshot();
-    if (previousMode !== currentMode) {
-      emit(Event.RepeatModeChanged, { previousMode, currentMode });
-    }
-  });
-  on(INTERNAL_VOLUME_CHANGED, (event) => {
-    const previousVolume = store.getVolumeSnapshot();
-    store.updateVolume(event.volume);
-    const currentVolume = store.getVolumeSnapshot();
-    if (previousVolume !== currentVolume) {
-      emit(Event.VolumeChanged, { previousVolume, currentVolume });
-    }
-  });
-  on(INTERNAL_PLAYBACK_SPEED_CHANGED, (event) => {
-    const previousSpeed = store.getPlaybackSpeedSnapshot();
-    store.updatePlaybackSpeed(event.speed);
-    const currentSpeed = store.getPlaybackSpeedSnapshot();
-    if (previousSpeed !== currentSpeed) {
-      emit(Event.PlaybackSpeedChanged, { previousSpeed, currentSpeed });
-    }
-  });
+  };
+
+  on(INTERNAL_SHUFFLE_MODE_CHANGED, (e) =>
+    emitIfChanged(
+      store.getShuffleModeSnapshot,
+      () => {
+        store.updateShuffleMode(e.isShuffleEnabled);
+        store.updatePlaybackOrder(e.playbackOrder);
+      },
+      store.getShuffleModeSnapshot,
+      Event.ShuffleModeChanged,
+      (previousEnabled, currentEnabled) => ({ previousEnabled, currentEnabled }),
+    ),
+  );
+  on(INTERNAL_REPEAT_MODE_CHANGED, (event) =>
+    emitIfChanged(
+      store.getRepeatModeSnapshot,
+      () => store.updateRepeatMode(event.repeatMode),
+      store.getRepeatModeSnapshot,
+      Event.RepeatModeChanged,
+      (previousMode, currentMode) => ({ previousMode, currentMode }),
+    ),
+  );
+  on(INTERNAL_VOLUME_CHANGED, (event) =>
+    emitIfChanged(
+      store.getVolumeSnapshot,
+      () => store.updateVolume(event.volume),
+      store.getVolumeSnapshot,
+      Event.VolumeChanged,
+      (previousVolume, currentVolume) => ({ previousVolume, currentVolume }),
+    ),
+  );
+  on(INTERNAL_PLAYBACK_SPEED_CHANGED, (event) =>
+    emitIfChanged(
+      store.getPlaybackSpeedSnapshot,
+      () => store.updatePlaybackSpeed(event.speed),
+      store.getPlaybackSpeedSnapshot,
+      Event.PlaybackSpeedChanged,
+      (previousSpeed, currentSpeed) => ({ previousSpeed, currentSpeed }),
+    ),
+  );
   on(INTERNAL_METADATA_CHANGED, (evt) => {
     store.updateActiveMetadata(evt.metadata);
     emit(Event.MetadataChanged, evt);
@@ -360,29 +459,42 @@ function registerInternalListeners(): EventSubscription {
       return;
     }
     let settled = false;
-    emit(Event.TrackSourceRequested, {
-      index: event.index,
-      track,
-      reason: event.reason,
-      error: event.error
-        ? {
-            code: event.error.code ?? "unknown",
-            message: event.error.message ?? "",
-            trackIndex: event.index >= 0 ? event.index : undefined,
-            track,
+    activeTrackSourceEmitDepth++;
+    try {
+      emit(Event.TrackSourceRequested, {
+        index: event.index,
+        track,
+        reason: event.reason,
+        error: event.error
+          ? {
+              code: event.error.code ?? "unknown",
+              message: event.error.message ?? "",
+              trackIndex: event.index,
+              track,
+            }
+          : undefined,
+        resolve: (source: TrackSourcePatch | null) => {
+          if (settled) {
+            return;
           }
-        : undefined,
-      resolve: (source: TrackSourcePatch | null) => {
-        if (settled) {
-          return;
-        }
-        settled = true;
-        ExpoTrackPlayerModule.resolveTrackSource?.(
-          event.requestId,
-          source ? resolveSourcePatch(source) : null,
-        );
-      },
-    });
+          settled = true;
+          ExpoTrackPlayerModule.resolveTrackSource?.(
+            event.requestId,
+            source ? resolveSourcePatch(source) : null,
+          );
+        },
+      });
+    } finally {
+      activeTrackSourceEmitDepth--;
+      if (
+        activeTrackSourceEmitDepth === 0 &&
+        pendingDisableTrackSourceListener &&
+        eventListeners[Event.TrackSourceRequested].size === 0
+      ) {
+        pendingDisableTrackSourceListener = false;
+        ExpoTrackPlayerModule.setTrackSourceListenerEnabled?.(false);
+      }
+    }
   });
 
   for (const [internalName, publicEvent] of SIMPLE_REMOTE_EVENTS) {
@@ -395,15 +507,31 @@ function registerInternalListeners(): EventSubscription {
   return { remove: () => subs.forEach((s) => s.remove()) };
 }
 
+interface PendingPreviousTrack {
+  previousIndex: number;
+  previousTrack: Track | null;
+  expectedCurrentIndex: number;
+  expectedTrackId: string | null;
+}
+
 let nativeSubscription: EventSubscription | null = null;
 let isSetup = false;
 let setupPromise: Promise<void> | null = null;
+let pendingPrevious: PendingPreviousTrack | null = null;
+let activeTrackSourceEmitDepth = 0;
+let pendingDisableTrackSourceListener = false;
 
 export function _resetSetupStateForTesting(): void {
   nativeSubscription?.remove();
   nativeSubscription = null;
   isSetup = false;
   setupPromise = null;
+  pendingPrevious = null;
+  activeTrackSourceEmitDepth = 0;
+  pendingDisableTrackSourceListener = false;
+  for (const set of Object.values(eventListeners)) {
+    set.clear();
+  }
 }
 
 /**
@@ -420,10 +548,11 @@ export const TrackPlayer = {
       return setupPromise;
     }
 
-    nativeSubscription = registerInternalListeners();
+    const normalizedOptions = isPlainObject(options) ? options : {};
     setupPromise = (async () => {
       try {
-        await ExpoTrackPlayerModule.setup(options);
+        nativeSubscription = registerInternalListeners();
+        await ExpoTrackPlayerModule.setup(normalizedOptions);
         isSetup = true;
         if (eventListeners[Event.TrackSourceRequested].size > 0) {
           ExpoTrackPlayerModule.setTrackSourceListenerEnabled?.(true);
@@ -446,7 +575,7 @@ export const TrackPlayer = {
   pause: (): void => ExpoTrackPlayerModule.pause(),
   /** Skips to the next track in `playbackOrder` (or promotes/waits for autoplay at the tail). */
   next: (): void => ExpoTrackPlayerModule.next(),
-  /** Restarts the current track if past `3s`; otherwise skips to the previous track in `playbackOrder`. */
+  /** Skips to the previous track in `playbackOrder` (or seeks to `0` when at the start without `RepeatMode.Queue`). */
   previous: (): void => ExpoTrackPlayerModule.previous(),
 
   /** Seeks the active track to `seconds` (clamped to `>= 0`). Non-finite values are ignored with a warning. */
@@ -467,16 +596,9 @@ export const TrackPlayer = {
     ExpoTrackPlayerModule.skipTo(index);
   },
 
-  /** Stops playback, clears the queue, cancels any active sleep timer and autoplay preload, and resets state to `Idle`. */
+  /** Stops playback and seeks to `0` without clearing the queue or sleep timer. Use {@link TrackPlayer.clearQueue} to remove all tracks. */
   stop(): void {
     ExpoTrackPlayerModule.stop();
-    store.updatePlaybackState(PlaybackState.Idle);
-    store.updateIsPlaying(false);
-    store.updateNowPlaying(-1);
-    store.updateQueue([], []);
-    store.updateProgress(0, 0, 0);
-    store.updateSleepTimer(null);
-    store.updateAutoplayTrack(null);
   },
 
   /** Sets output volume clamped to `[0, 1]`. Store updates once native/web confirms the change. */
@@ -508,7 +630,7 @@ export const TrackPlayer = {
 
   /** Configures lock-screen, notification, and headphone transport controls. */
   setRemoteControls(options: RemoteControlConfig): void {
-    if (options && typeof options === "object") {
+    if (isPlainObject(options)) {
       ExpoTrackPlayerModule.setRemoteControls(options);
     }
   },
@@ -523,11 +645,10 @@ export const TrackPlayer = {
 
   /** Appends multiple tracks to the end of the queue. */
   addTracks(tracks: Track[]): void {
-    if (!Array.isArray(tracks)) {
-      console.warn("[expo-track-player] addTracks expected an array of tracks");
-      return;
+    const resolved = resolveAndValidateTracks("addTracks", tracks);
+    if (resolved && resolved.length > 0) {
+      ExpoTrackPlayerModule.addTracks(resolved);
     }
-    ExpoTrackPlayerModule.addTracks(resolveSources(tracks));
   },
 
   /** Inserts a single track at canonical queue `index` (clamped to `[0, queue.length]`). */
@@ -540,11 +661,10 @@ export const TrackPlayer = {
 
   /** Inserts multiple tracks starting at canonical queue `index` (clamped to `[0, queue.length]`). */
   insertTracks(index: number, tracks: Track[]): void {
-    if (!Array.isArray(tracks)) {
-      console.warn("[expo-track-player] insertTracks expected an array of tracks");
-      return;
+    const resolved = resolveAndValidateTracks("insertTracks", tracks);
+    if (resolved && resolved.length > 0) {
+      ExpoTrackPlayerModule.insertTracks(normIndex(index), resolved);
     }
-    ExpoTrackPlayerModule.insertTracks(normIndex(index), resolveSources(tracks));
   },
 
   /** Removes the track at canonical queue `index`. */
@@ -580,11 +700,10 @@ export const TrackPlayer = {
     if (!isValidRange("replaceTracks", fromIndex, toIndex)) {
       return;
     }
-    if (!Array.isArray(tracks)) {
-      console.warn("[expo-track-player] replaceTracks expected an array of tracks");
-      return;
+    const resolved = resolveAndValidateTracks("replaceTracks", tracks);
+    if (resolved) {
+      ExpoTrackPlayerModule.replaceTracks(fromIndex, toIndex, resolved);
     }
-    ExpoTrackPlayerModule.replaceTracks(fromIndex, toIndex, resolveSources(tracks));
   },
 
   /** Moves the track at `fromIndex` to `toIndex`, remapping `currentIndex` and `playbackOrder`. */
@@ -604,23 +723,20 @@ export const TrackPlayer = {
    */
   reshuffle(order?: number[]): void {
     const queueLength = store.getQueueSnapshot().length;
-    const validOrder = Array.isArray(order)
-      ? order
-          .filter((i) => isNonNegInt(i) && i < queueLength)
-          .filter((value, index, array) => array.indexOf(value) === index)
-      : [];
+    if (queueLength === 0) {
+      return;
+    }
     ExpoTrackPlayerModule.reshuffle(
-      queueLength > 0 && validOrder.length === queueLength ? validOrder : undefined,
+      isValidPermutation(order, queueLength) ? [...order] : undefined,
     );
   },
 
   /** Replaces the entire queue. Use `options.startIndex` and `options.startPlaying` to atomically select and start a track. */
   setQueue(tracks: Track[], options?: SetQueueOptions): void {
-    if (!Array.isArray(tracks)) {
-      console.warn("[expo-track-player] setQueue expected an array of tracks");
+    const resolved = resolveAndValidateTracks("setQueue", tracks);
+    if (!resolved) {
       return;
     }
-    const resolved = resolveSources(tracks);
     if (!options) {
       ExpoTrackPlayerModule.setQueue(resolved);
       return;
@@ -643,7 +759,7 @@ export const TrackPlayer = {
 
   /** Captures a serializable, detached {@link PlaybackSnapshot} of queue and playback settings (excluding sleep timer and live ICY overrides). */
   getSnapshot(): PlaybackSnapshot {
-    const queue = store.getQueueSnapshot().map((track) => ({ ...track }));
+    const queue = store.getQueueSnapshot().map(cloneTrackForSnapshot);
     const shuffleMode = store.getShuffleModeSnapshot();
     const rawOrder = store.getEffectivePlaybackOrderSnapshot();
     const playbackOrder =
@@ -682,29 +798,44 @@ export const TrackPlayer = {
     }
 
     if (isFiniteNumber(snapshot.volume)) {
-      this.setVolume(snapshot.volume);
+      TrackPlayer.setVolume(snapshot.volume);
     }
     if (isFiniteNumber(snapshot.playbackSpeed)) {
-      this.setPlaybackSpeed(snapshot.playbackSpeed);
+      TrackPlayer.setPlaybackSpeed(snapshot.playbackSpeed);
     }
-    if (typeof snapshot.repeatMode === "string" && VALID_REPEAT_MODES.has(snapshot.repeatMode)) {
-      this.setRepeatMode(snapshot.repeatMode);
-    }
+
+    const applyRepeatMode = () => {
+      if (typeof snapshot.repeatMode === "string" && VALID_REPEAT_MODES.has(snapshot.repeatMode)) {
+        TrackPlayer.setRepeatMode(snapshot.repeatMode);
+      }
+    };
 
     if (Array.isArray(snapshot.queue)) {
       const validQueue = resolveSources(snapshot.queue.filter(isTrackLike));
-      if (validQueue.length === 0) {
-        this.setQueue([]);
+      if (snapshot.queue.length > 0 && validQueue.length === 0) {
         if (typeof snapshot.shuffleMode === "boolean") {
-          this.setShuffleMode(snapshot.shuffleMode);
+          TrackPlayer.setShuffleMode(snapshot.shuffleMode);
         }
+        applyRepeatMode();
+        return;
+      }
+      if (validQueue.length === 0) {
+        ExpoTrackPlayerModule.setQueue([]);
+        if (typeof snapshot.shuffleMode === "boolean") {
+          TrackPlayer.setShuffleMode(snapshot.shuffleMode);
+        }
+        applyRepeatMode();
         return;
       }
 
       const queueIntact = validQueue.length === snapshot.queue.length;
       const startIndex =
-        queueIntact && isNonNegInt(snapshot.currentIndex) ? snapshot.currentIndex : undefined;
-      this.setQueue(
+        queueIntact &&
+        isNonNegInt(snapshot.currentIndex) &&
+        snapshot.currentIndex < validQueue.length
+          ? snapshot.currentIndex
+          : undefined;
+      ExpoTrackPlayerModule.setQueue(
         validQueue,
         startIndex !== undefined ? { startIndex, startPlaying: false } : { startPlaying: false },
       );
@@ -714,18 +845,20 @@ export const TrackPlayer = {
           // Validate against validQueue.length rather than stale store.queue length.
           ExpoTrackPlayerModule.reshuffle([...snapshot.playbackOrder]);
         } else {
-          this.setShuffleMode(true);
+          TrackPlayer.setShuffleMode(true);
         }
       } else if (snapshot.shuffleMode === false) {
-        this.setShuffleMode(false);
+        TrackPlayer.setShuffleMode(false);
       }
+
+      applyRepeatMode();
 
       if (
         isFiniteNumber(snapshot.currentTime) &&
-        snapshot.currentTime > 0 &&
-        snapshot.currentIndex !== -1
+        snapshot.currentTime >= 0 &&
+        !(isFiniteNumber(snapshot.currentIndex) && snapshot.currentIndex < 0)
       ) {
-        this.seekTo(snapshot.currentTime);
+        TrackPlayer.seekTo(snapshot.currentTime);
       }
       return;
     }
@@ -735,7 +868,7 @@ export const TrackPlayer = {
       snapshot.shuffleMode === true ||
       (snapshot.shuffleMode === undefined && store.getShuffleModeSnapshot());
     if (typeof snapshot.shuffleMode === "boolean") {
-      this.setShuffleMode(snapshot.shuffleMode);
+      TrackPlayer.setShuffleMode(snapshot.shuffleMode);
     }
     if (
       shouldReshuffle &&
@@ -744,21 +877,27 @@ export const TrackPlayer = {
     ) {
       ExpoTrackPlayerModule.reshuffle([...snapshot.playbackOrder]);
     }
+    applyRepeatMode();
     if (
       currentLength > 0 &&
       isNonNegInt(snapshot.currentIndex) &&
       snapshot.currentIndex < currentLength
     ) {
-      this.skipTo(snapshot.currentIndex);
+      TrackPlayer.skipTo(snapshot.currentIndex);
     }
-    if (currentLength > 0 && isFiniteNumber(snapshot.currentTime) && snapshot.currentTime > 0) {
-      this.seekTo(snapshot.currentTime);
+    if (
+      currentLength > 0 &&
+      isFiniteNumber(snapshot.currentTime) &&
+      snapshot.currentTime >= 0 &&
+      !(isFiniteNumber(snapshot.currentIndex) && snapshot.currentIndex < 0)
+    ) {
+      TrackPlayer.seekTo(snapshot.currentTime);
     }
   },
 
   /** Overrides the active track's displayed metadata in system controls and `useNowPlaying().track` without mutating the queue entry. */
   updateMetadata(metadata: AudioMetadata): void {
-    if (metadata && typeof metadata === "object") {
+    if (isPlainObject(metadata)) {
       ExpoTrackPlayerModule.updateMetadata(resolveMetadata(metadata));
     }
   },
@@ -771,7 +910,7 @@ export const TrackPlayer = {
    */
   setSleepTimer(target: SleepTimerInput): void {
     if (!target || typeof target !== "object" || Array.isArray(target)) {
-      this.clearSleepTimer();
+      TrackPlayer.clearSleepTimer();
       return;
     }
 
@@ -784,13 +923,13 @@ export const TrackPlayer = {
       console.warn(
         "[expo-track-player] setSleepTimer expects either { duration } or { afterTracks }, not both",
       );
-      this.clearSleepTimer();
+      TrackPlayer.clearSleepTimer();
       return;
     }
 
     if (hasDuration) {
       if (!isFiniteNumber(duration) || duration <= 0) {
-        this.clearSleepTimer();
+        TrackPlayer.clearSleepTimer();
         return;
       }
       store.updateSleepTimer({
@@ -803,7 +942,7 @@ export const TrackPlayer = {
 
     if (hasAfterTracks) {
       if (!isFiniteNumber(afterTracks) || Math.floor(afterTracks) < 1) {
-        this.clearSleepTimer();
+        TrackPlayer.clearSleepTimer();
         return;
       }
       const count = Math.floor(afterTracks);
@@ -812,7 +951,7 @@ export const TrackPlayer = {
       return;
     }
 
-    this.clearSleepTimer();
+    TrackPlayer.clearSleepTimer();
   },
 
   /** Cancels any active sleep timer without emitting `Event.SleepTimerTriggered`. */
@@ -842,8 +981,11 @@ export const TrackPlayer = {
     if (listeners) {
       const wasEmpty = listeners.size === 0;
       listeners.add(listener);
-      if (event === Event.TrackSourceRequested && wasEmpty) {
-        ExpoTrackPlayerModule.setTrackSourceListenerEnabled?.(true);
+      if (event === Event.TrackSourceRequested) {
+        pendingDisableTrackSourceListener = false;
+        if (wasEmpty) {
+          ExpoTrackPlayerModule.setTrackSourceListenerEnabled?.(true);
+        }
       }
     } else {
       console.warn(`[expo-track-player] Event ${event} is not supported by addEventListener.`);
@@ -852,11 +994,13 @@ export const TrackPlayer = {
       remove: () => {
         const deleted = listeners?.delete(listener);
         if (event === Event.TrackSourceRequested && deleted && listeners?.size === 0) {
-          ExpoTrackPlayerModule.setTrackSourceListenerEnabled?.(false);
+          if (activeTrackSourceEmitDepth > 0) {
+            pendingDisableTrackSourceListener = true;
+          } else {
+            ExpoTrackPlayerModule.setTrackSourceListenerEnabled?.(false);
+          }
         }
       },
     };
   },
 };
-
-export * from "./hooks";

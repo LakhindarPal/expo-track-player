@@ -5,8 +5,9 @@ description: Transport controls, canonical queue mutations, shuffle ordering, an
 
 ## Transport Controls
 
-- `TrackPlayer.play()` / `TrackPlayer.pause()` / `TrackPlayer.stop()`
-- `TrackPlayer.next()` / `TrackPlayer.previous()` (`previous()` seeks to `0` if past `3s`, otherwise steps back in `playbackOrder`)
+- `TrackPlayer.play()` / `TrackPlayer.pause()`
+- `TrackPlayer.stop()` (pauses and seeks to `0` without clearing the queue or sleep timer)
+- `TrackPlayer.next()` / `TrackPlayer.previous()` (steps forward or backward in `playbackOrder`)
 - `TrackPlayer.seekTo(seconds)` (clamped to `>= 0`)
 - `TrackPlayer.skipTo(index)` (canonical queue index; preserves current playback intent)
 
@@ -36,7 +37,7 @@ Passing `startIndex` and `startPlaying` to [`TrackPlayer.setQueue()`](/api/varia
 - `replaceTrack(index, track)` / `replaceTracks(from, to, tracks)` (**half-open** `[from, to)`)
 - `moveTrack(fromIndex, toIndex)` (no-op when `fromIndex === toIndex`)
 - `reshuffle(order?)` (applies a valid complete permutation of `0..n-1` or generates a new random order; no-op on empty queues)
-- `clearQueue()` / `stop()` (both cancel active sleep timers and autoplay preloads)
+- `clearQueue()` (removes all tracks and cancels active sleep timers and autoplay preloads)
 
 ## Settings & Repeat Modes
 

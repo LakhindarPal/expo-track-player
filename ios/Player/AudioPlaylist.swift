@@ -2,8 +2,7 @@ import AVFoundation
 import Combine
 import Foundation
 
-class AudioPlaylist: NSObject, LockScreenPlayable {
-  let id: String = UUID().uuidString
+class AudioPlaylist: NSObject {
   let player: AVQueuePlayer
 
   var isActiveForLockScreen = false
@@ -24,7 +23,7 @@ class AudioPlaylist: NSObject, LockScreenPlayable {
   var lastReportedIsPlaying: Bool = false
   var isEnded = false
   var hasError = false
-  var pendingAutoplayTransitionIndex: Int?
+  var isDestroyed = false
 
   var timeObserverToken: Any?
   var cancellables = Set<AnyCancellable>()
@@ -81,16 +80,20 @@ class AudioPlaylist: NSObject, LockScreenPlayable {
       }
       self.queueManager.updateSource(at: req.index, with: updated)
       self.emitQueueChanged(reason: .replace)
+      let mergedUri = updated.uri?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+      if mergedUri.isEmpty {
+        self.emitError(code: .network, message: "Track source URI is missing", trackIndex: req.index)
+        return
+      }
       if req.index == self.queueManager.currentTrackIndex {
-        self.syncPlayer(startingAt: req.index, autoplay: false, skipProactiveRefresh: true)
-        if req.resumeTime > 0 {
-          Task { [weak self] in
-            await self?.seekTo(seconds: req.resumeTime)
-            if req.wasPlaying { self?.play(at: self?.currentRate) }
-          }
-        } else if req.wasPlaying {
-          self.play(at: self.currentRate)
+        let meta = Metadata(title: updated.title, artist: updated.artist, album: updated.album, artwork: updated.artwork, isFavorite: updated.isFavorite)
+        self.applyMetadata(meta)
+        if patch.uri != nil || patch.expiresAt != nil {
+          self.trackSourceManager.resetProactiveAttempt(index: req.index, source: updated)
         }
+        self.syncPlayer(startingAt: req.index, autoplay: false, skipProactiveRefresh: true)
+        self.seekAndMaybeResume(to: req.resumeTime, shouldResume: req.wasPlaying)
+        self.evaluateAutoplay()
       }
     },
     onFailed: { [weak self] req in
@@ -102,10 +105,9 @@ class AudioPlaylist: NSObject, LockScreenPlayable {
     }
   )
 
-  var lockScreenPlayer: AVPlayer { player }
   var isLive: Bool { queueManager.getCurrentSource()?.isLive ?? false }
   var isPlaying: Bool { player.timeControlStatus == .playing && player.rate > 0 }
-  private var shouldPreservePlayback: Bool {
+  var shouldPreservePlayback: Bool {
     isPlaying || player.timeControlStatus == .waitingToPlayAtSpecifiedRate
   }
 
@@ -121,11 +123,18 @@ class AudioPlaylist: NSObject, LockScreenPlayable {
   var volume: Float {
     get { player.volume }
     set {
+      guard newValue.isFinite else { return }
       let clamped = max(0, min(1, newValue))
       guard clamped != player.volume else { return }
       player.volume = clamped
       emitEvent(.volumeChanged(volume: Double(clamped)))
     }
+  }
+
+  /// Transient interruption ducking without emitting `volumeChanged` to JS.
+  func setTransientDuckVolume(_ newVolume: Float) {
+    guard newVolume.isFinite else { return }
+    player.volume = max(0, min(1, newVolume))
   }
 
   var currentTime: Double {
@@ -134,6 +143,7 @@ class AudioPlaylist: NSObject, LockScreenPlayable {
   }
 
   var duration: Double {
+    if isLive { return 0 }
     guard let item = player.currentItem else { return 0 }
     if item.duration.seconds.isFinite && item.duration.seconds > 0 {
       return item.duration.seconds
@@ -166,11 +176,7 @@ class AudioPlaylist: NSObject, LockScreenPlayable {
       self.emitEvent(.icyMetadataReceived(record: record))
 
       if let mergedMetadata {
-        self.metadata = mergedMetadata
-        if self.isActiveForLockScreen {
-          MediaController.shared.updateNowPlayingInfo(for: self)
-        }
-        self.emitMetadataChanged(mergedMetadata)
+        self.applyMetadata(mergedMetadata)
       }
     }
 
@@ -181,27 +187,39 @@ class AudioPlaylist: NSObject, LockScreenPlayable {
   // MARK: - Transport Controls
 
   func play(at rate: Float? = nil) {
+    guard !queueManager.isEmpty else { return }
     let targetRate = max(0.1, min(2.0, rate ?? currentRate))
     currentRate = targetRate
-    hasError = false
-    isEnded = false
 
     try? AVAudioSession.sharedInstance().setActive(true)
-    if player.currentItem == nil, let idx = queueManager.getCurrentTrackIndex() {
-      syncPlayer(startingAt: idx, autoplay: true)
-      return
+    if let idx = queueManager.getCurrentTrackIndex() {
+      if trackSourceManager.pending?.index == idx {
+        trackSourceManager.updatePending(index: idx, wasPlaying: true)
+        return
+      }
+      if player.currentItem == nil || player.currentItem?.status == .failed || isEnded || hasError {
+        hasError = false
+        isEnded = false
+        syncPlayer(startingAt: idx, autoplay: true)
+        return
+      }
+      if requestProactiveRefreshIfNeeded(index: idx, resumeTime: currentTime, wasPlaying: true) {
+        return
+      }
     }
-    if let idx = queueManager.getCurrentTrackIndex(),
-       requestProactiveRefreshIfNeeded(index: idx, resumeTime: currentTime, wasPlaying: true) {
-      return
-    }
+    hasError = false
+    isEnded = false
     player.defaultRate = targetRate
     player.playImmediately(atRate: targetRate)
     evaluateAutoplay()
   }
 
   func pause() {
+    if let pending = trackSourceManager.pending {
+      trackSourceManager.updatePending(index: pending.index, wasPlaying: false)
+    }
     player.pause()
+    emitProgress()
     if isActiveForLockScreen {
       MediaController.shared.updateNowPlayingInfo(for: self)
     }
@@ -212,16 +230,28 @@ class AudioPlaylist: NSObject, LockScreenPlayable {
   }
 
   func stop() {
-    clearSleepTimer()
-    autoplayManager.cancel(player: player)
-    clear()
-    isEnded = false
-    hasError = false
-    emitIsPlayingIfChanged(false)
-    emitPlaybackState(.idle)
+    if let pending = trackSourceManager.pending {
+      trackSourceManager.updatePending(index: pending.index, resumeTime: 0, wasPlaying: false)
+    }
+    player.pause()
+    if queueManager.isEmpty {
+      emitIsPlayingIfChanged(false)
+      emitPlaybackState(.idle)
+      return
+    }
+    player.seek(to: .zero, toleranceBefore: .zero, toleranceAfter: .zero) { [weak self] _ in
+      guard let self else { return }
+      self.emitIsPlayingIfChanged(false)
+      self.emitPlaybackState(.ready)
+      self.emitProgress()
+      if self.isActiveForLockScreen {
+        MediaController.shared.updateNowPlayingInfo(for: self)
+      }
+    }
   }
 
   func setPlaybackRate(_ rate: Float) {
+    guard rate.isFinite else { return }
     let clamped = max(0.1, min(2.0, rate))
     guard clamped != currentRate else { return }
     currentRate = clamped
@@ -229,51 +259,81 @@ class AudioPlaylist: NSObject, LockScreenPlayable {
     if isPlaying {
       player.rate = clamped
     }
+    if isActiveForLockScreen {
+      MediaController.shared.updateNowPlayingInfo(for: self)
+    }
     emitEvent(.playbackSpeedChanged(speed: Double(clamped)))
   }
 
-  func seekTo(seconds: Double) async {
-    let clamped = max(0, seconds)
+  func seekTo(seconds: Double) {
+    let clamped = seconds.isFinite ? max(0, seconds) : 0
+    if let pending = trackSourceManager.pending, pending.index == queueManager.currentTrackIndex {
+      trackSourceManager.updatePending(index: pending.index, resumeTime: clamped)
+      return
+    }
     let time = CMTime(seconds: clamped, preferredTimescale: 1000)
-    await player.seek(to: time, toleranceBefore: .zero, toleranceAfter: .zero)
-    emitProgress()
-    if queueManager.loopMode == .autoplay {
-      autoplayManager.onProgress(currentTime: clamped, duration: duration, isPlaying: isPlaying, player: player)
+    player.seek(to: time, toleranceBefore: .zero, toleranceAfter: .zero) { [weak self] _ in
+      guard let self else { return }
+      self.emitProgress()
+      if self.isActiveForLockScreen {
+        MediaController.shared.updateNowPlayingInfo(for: self)
+      }
+      if self.queueManager.loopMode == .autoplay && !self.sleepTimerManager.shouldPauseAtEnd {
+        self.autoplayManager.onProgress(currentTime: clamped, duration: self.duration, isPlaying: self.isPlaying, player: self.player)
+      }
     }
   }
 
   func next() {
+    guard !queueManager.isEmpty else { return }
     if queueManager.loopMode == .autoplay && queueManager.isLastInPlaybackOrder() {
       if autoplayManager.onManualNext(player: player) { return }
     }
     guard let nextIdx = queueManager.getNextQueueIndex() else { return }
-    let shouldPlay = shouldPreservePlayback
+    let shouldPlay = trackSourceManager.pending?.wasPlaying ?? shouldPreservePlayback
+    trackSourceManager.cancel()
+    trackSourceManager.resetAttemptState()
     queueManager.advanceCursor()
-    if let nextItem = playerItemsByIndex[nextIdx], player.items().dropFirst().first === nextItem {
+    emitTrackChanged(nextIdx, reason: .skippedNext)
+
+    if let nextItem = playerItemsByIndex[nextIdx],
+       nextItem.status != .failed,
+       player.items().dropFirst().first === nextItem,
+       trackSourceManager.needsProactiveRefresh(index: nextIdx, source: queueManager.actualQueue[nextIdx]) == nil {
+      itemGeneration += 1
+      hasError = false
+      isEnded = false
+      icyMetadataManager.reset()
       player.advanceToNextItem()
+      playerItemsByIndex = [nextIdx: nextItem]
+      attachMetadataOutput(to: nextItem)
+      attachEndObservers(to: nextItem)
+      ensureNextItemEnqueued()
       if shouldPlay { player.playImmediately(atRate: currentRate) }
     } else {
       syncPlayer(startingAt: nextIdx, autoplay: shouldPlay)
     }
-    emitTrackChanged(nextIdx, reason: .skippedNext)
-    evaluateAutoplay()
+    if trackSourceManager.pending == nil {
+      evaluateAutoplay()
+    }
   }
 
   func previous() {
-    if currentTime > 3.0 {
-      Task { await seekTo(seconds: 0) }
-      return
-    }
-    autoplayManager.cancel(player: player)
+    guard !queueManager.isEmpty else { return }
     guard let prevIdx = queueManager.getPreviousQueueIndex() else {
-      Task { await seekTo(seconds: 0) }
+      seekTo(seconds: 0)
       return
     }
-    let shouldPlay = shouldPreservePlayback
+    let shouldPlay = trackSourceManager.pending?.wasPlaying ?? shouldPreservePlayback
+    autoplayManager.cancel(player: player)
+    trackSourceManager.cancel()
+    trackSourceManager.resetAttemptState()
     queueManager.advanceCursorPrevious()
-    syncPlayer(startingAt: prevIdx, autoplay: shouldPlay)
     emitTrackChanged(prevIdx, reason: .skippedPrevious)
-    evaluateAutoplay()
+    syncPlayer(startingAt: prevIdx, autoplay: shouldPlay)
+    if trackSourceManager.pending == nil {
+      evaluateAutoplay()
+    }
   }
 
   func nextTrack() { next() }
@@ -281,14 +341,16 @@ class AudioPlaylist: NSObject, LockScreenPlayable {
 
   func skipTo(index: Int) {
     guard queueManager.actualQueue.indices.contains(index) else { return }
+    let shouldPlay = trackSourceManager.pending?.wasPlaying ?? shouldPreservePlayback
     autoplayManager.cancel(player: player)
     trackSourceManager.cancel()
     trackSourceManager.resetAttemptState()
-    let shouldPlay = shouldPreservePlayback
     queueManager.skipTo(actualIndex: index)
-    syncPlayer(startingAt: index, autoplay: shouldPlay)
     emitTrackChanged(index, reason: .skippedTo)
-    evaluateAutoplay()
+    syncPlayer(startingAt: index, autoplay: shouldPlay)
+    if trackSourceManager.pending == nil {
+      evaluateAutoplay()
+    }
   }
 
   // MARK: - Modes
@@ -308,6 +370,7 @@ class AudioPlaylist: NSObject, LockScreenPlayable {
   }
 
   func setShuffleMode(_ enabled: Bool) {
+    guard queueManager.isShuffleEnabled != enabled else { return }
     autoplayManager.cancel(player: player)
     queueManager.setShuffle(enabled: enabled)
     autoplayManager.bumpQueueVersion()
@@ -317,6 +380,7 @@ class AudioPlaylist: NSObject, LockScreenPlayable {
   }
 
   func reshuffle(order: [Int]?) {
+    guard !queueManager.isEmpty else { return }
     autoplayManager.cancel(player: player)
     queueManager.reshuffle(order: order)
     autoplayManager.bumpQueueVersion()
@@ -334,62 +398,106 @@ class AudioPlaylist: NSObject, LockScreenPlayable {
     let wasEmpty = queueManager.isEmpty
     let previousIndex = queueManager.currentTrackIndex
     queueManager.add(sources: sources)
-    finishInsertOrAdd(wasEmpty: wasEmpty, previousIndex: previousIndex, reason: .add)
+    finishInsertOrAdd(
+      wasEmpty: wasEmpty,
+      previousIndex: previousIndex,
+      pendingWasCurrent: false,
+      pendingWasPlaying: false,
+      reason: .add
+    )
   }
 
   func insertTracks(_ sources: [AudioSource], at index: Int) {
     guard !sources.isEmpty else { return }
     let insertAt = max(0, min(index, queueManager.count))
+    let previousIndex = queueManager.currentTrackIndex
+    let pendingWasCurrent = trackSourceManager.pending?.index == previousIndex
+    let pendingWasPlaying = trackSourceManager.pending?.wasPlaying ?? shouldPreservePlayback
     cancelTrackSourceIfFrom(insertAt)
     autoplayManager.cancel(player: player)
     let wasEmpty = queueManager.isEmpty
-    let previousIndex = queueManager.currentTrackIndex
     queueManager.insert(sources: sources, at: index)
-    finishInsertOrAdd(wasEmpty: wasEmpty, previousIndex: previousIndex, reason: .insert)
+    finishInsertOrAdd(
+      wasEmpty: wasEmpty,
+      previousIndex: previousIndex,
+      pendingWasCurrent: pendingWasCurrent && trackSourceManager.pending == nil,
+      pendingWasPlaying: pendingWasPlaying,
+      reason: .insert
+    )
   }
 
-  private func finishInsertOrAdd(wasEmpty: Bool, previousIndex: Int, reason: QueueChangedReason) {
+  private func finishInsertOrAdd(
+    wasEmpty: Bool,
+    previousIndex: Int,
+    pendingWasCurrent: Bool,
+    pendingWasPlaying: Bool,
+    reason: QueueChangedReason
+  ) {
     autoplayManager.bumpQueueVersion()
-    if wasEmpty { syncPlayer(startingAt: 0, autoplay: false) } else { ensureNextItemEnqueued() }
     emitQueueChanged(reason: reason)
     if wasEmpty {
       emitTrackChanged(0, reason: .skippedTo)
-    } else if queueManager.currentTrackIndex != previousIndex {
-      emitTrackChanged(queueManager.currentTrackIndex, reason: .moved)
+      syncPlayer(startingAt: 0, autoplay: false)
+    } else {
+      let currentIdx = queueManager.currentTrackIndex
+      if currentIdx >= 0, let currentItem = player.currentItem {
+        playerItemsByIndex = [currentIdx: currentItem]
+      } else {
+        playerItemsByIndex.removeAll()
+      }
+      if currentIdx != previousIndex && currentIdx >= 0 {
+        emitTrackChanged(currentIdx, reason: .moved)
+      }
+      if pendingWasCurrent && currentIdx >= 0 {
+        syncPlayer(startingAt: currentIdx, autoplay: pendingWasPlaying)
+      } else {
+        ensureNextItemEnqueued()
+      }
     }
-    evaluateAutoplay()
+    if trackSourceManager.pending == nil {
+      evaluateAutoplay()
+    }
   }
 
   func removeTracks(from fromIndex: Int, to toIndex: Int) {
     guard fromIndex >= 0, toIndex > fromIndex, fromIndex < queueManager.count else { return }
+    let previousIndex = queueManager.currentTrackIndex
+    let pendingWasCurrent = trackSourceManager.pending?.index == previousIndex
+    let pendingWasPlaying = trackSourceManager.pending?.wasPlaying ?? shouldPreservePlayback
     cancelTrackSourceIfFrom(fromIndex)
     autoplayManager.cancel(player: player)
-    let previousIndex = queueManager.currentTrackIndex
     let removedCurrent = previousIndex >= fromIndex && previousIndex < toIndex
-    let shouldPlay = shouldPreservePlayback
 
     queueManager.remove(from: fromIndex, to: toIndex)
     finishRangeMutation(
       affectedCurrent: removedCurrent,
       indexChanged: queueManager.currentTrackIndex != previousIndex,
-      shouldPlay: shouldPlay,
+      shouldPlay: pendingWasPlaying,
+      pendingWasCurrent: pendingWasCurrent && trackSourceManager.pending == nil,
+      wasEmpty: false,
       reason: .remove
     )
   }
 
   func replaceTracks(from fromIndex: Int, to toIndex: Int, with sources: [AudioSource]) {
     guard fromIndex >= 0, toIndex >= fromIndex, fromIndex <= queueManager.count else { return }
+    let safeTo = min(toIndex, queueManager.count)
+    if fromIndex == safeTo && sources.isEmpty { return }
+    let wasEmpty = queueManager.isEmpty
+    let previousIndex = queueManager.currentTrackIndex
+    let pendingWasCurrent = trackSourceManager.pending?.index == previousIndex
+    let pendingWasPlaying = trackSourceManager.pending?.wasPlaying ?? shouldPreservePlayback
     cancelTrackSourceIfFrom(fromIndex)
     autoplayManager.cancel(player: player)
-    let previousIndex = queueManager.currentTrackIndex
-    let replacedCurrent = previousIndex >= fromIndex && previousIndex < toIndex
-    let shouldPlay = shouldPreservePlayback
+    let replacedCurrent = previousIndex >= fromIndex && previousIndex < safeTo
 
     queueManager.replace(from: fromIndex, to: toIndex, with: sources)
     finishRangeMutation(
-      affectedCurrent: replacedCurrent,
+      affectedCurrent: replacedCurrent || wasEmpty,
       indexChanged: queueManager.currentTrackIndex != previousIndex,
-      shouldPlay: shouldPlay,
+      shouldPlay: wasEmpty ? false : pendingWasPlaying,
+      pendingWasCurrent: pendingWasCurrent && trackSourceManager.pending == nil,
+      wasEmpty: wasEmpty,
       reason: .replace
     )
   }
@@ -398,54 +506,78 @@ class AudioPlaylist: NSObject, LockScreenPlayable {
     affectedCurrent: Bool,
     indexChanged: Bool,
     shouldPlay: Bool,
+    pendingWasCurrent: Bool,
+    wasEmpty: Bool,
     reason: QueueChangedReason
   ) {
     autoplayManager.bumpQueueVersion()
     playerItemsByIndex.removeAll()
     if queueManager.isEmpty {
-      clearSleepTimer()
-      player.removeAllItems()
-      emitQueueChanged(reason: reason)
-      emitPlaybackState(.idle)
+      resetToEmptyQueue(reason: reason, emitIdle: true)
       return
     }
-    let trackReason: TrackChangedReason = reason == .remove ? .removed : .replaced
+    emitQueueChanged(reason: reason)
+    let trackReason: TrackChangedReason = wasEmpty ? .skippedTo : (reason == .remove ? .removed : .replaced)
+    let currentIdx = queueManager.currentTrackIndex
     if affectedCurrent {
-      syncPlayer(startingAt: queueManager.currentTrackIndex, autoplay: shouldPlay)
-      emitQueueChanged(reason: reason)
-      emitTrackChanged(queueManager.currentTrackIndex, reason: trackReason)
+      emitTrackChanged(currentIdx, reason: trackReason)
+      syncPlayer(startingAt: currentIdx, autoplay: shouldPlay)
     } else {
-      ensureNextItemEnqueued()
-      emitQueueChanged(reason: reason)
-      if indexChanged {
-        emitTrackChanged(queueManager.currentTrackIndex, reason: trackReason)
+      if currentIdx >= 0, let currentItem = player.currentItem {
+        playerItemsByIndex = [currentIdx: currentItem]
+      }
+      if indexChanged && currentIdx >= 0 {
+        emitTrackChanged(currentIdx, reason: trackReason)
+      }
+      if pendingWasCurrent && currentIdx >= 0 {
+        syncPlayer(startingAt: currentIdx, autoplay: shouldPlay)
+      } else {
+        ensureNextItemEnqueued()
       }
     }
-    evaluateAutoplay()
+    if trackSourceManager.pending == nil {
+      evaluateAutoplay()
+    }
   }
 
   func move(from fromIndex: Int, to toIndex: Int) {
     guard queueManager.actualQueue.indices.contains(fromIndex) else { return }
     let clampedTo = max(0, min(toIndex, queueManager.count - 1))
     guard fromIndex != clampedTo else { return }
+    let previousIndex = queueManager.currentTrackIndex
+    let pendingWasCurrent = trackSourceManager.pending?.index == previousIndex
+    let pendingWasPlaying = trackSourceManager.pending?.wasPlaying ?? shouldPreservePlayback
     cancelTrackSourceIfInRange(min(fromIndex, clampedTo), max(fromIndex, clampedTo))
     autoplayManager.cancel(player: player)
-    let previousIndex = queueManager.currentTrackIndex
     queueManager.move(from: fromIndex, to: toIndex)
     autoplayManager.bumpQueueVersion()
-    playerItemsByIndex.removeAll()
-    ensureNextItemEnqueued()
-    emitQueueChanged(reason: .move)
-    if queueManager.currentTrackIndex != previousIndex {
-      emitTrackChanged(queueManager.currentTrackIndex, reason: .moved)
+    let currentIdx = queueManager.currentTrackIndex
+    if currentIdx >= 0, let currentItem = player.currentItem {
+      playerItemsByIndex = [currentIdx: currentItem]
+    } else {
+      playerItemsByIndex.removeAll()
     }
-    evaluateAutoplay()
+    emitQueueChanged(reason: .move)
+    if currentIdx != previousIndex && currentIdx >= 0 {
+      emitTrackChanged(currentIdx, reason: .moved)
+    }
+    if pendingWasCurrent && trackSourceManager.pending == nil && currentIdx >= 0 {
+      syncPlayer(startingAt: currentIdx, autoplay: pendingWasPlaying)
+    } else {
+      ensureNextItemEnqueued()
+    }
+    if trackSourceManager.pending == nil {
+      evaluateAutoplay()
+    }
   }
 
   func setQueue(_ sources: [AudioSource], options: SetQueueOptions? = nil) {
     autoplayManager.cancel(player: player)
     trackSourceManager.cancel()
     trackSourceManager.resetAttemptState()
+    icyMetadataManager.reset()
+    hasError = false
+    isEnded = false
     let reason: QueueChangedReason = sources.isEmpty ? .clear : (queueManager.isEmpty ? .add : .replace)
     let startPlaying = options?.startPlaying ?? false
     queueManager.setQueue(sources, startIndex: options?.startIndex)
@@ -453,30 +585,69 @@ class AudioPlaylist: NSObject, LockScreenPlayable {
     playerItemsByIndex.removeAll()
 
     if let idx = queueManager.getCurrentTrackIndex() {
-      syncPlayer(startingAt: idx, autoplay: startPlaying)
       emitQueueChanged(reason: reason)
       emitTrackChanged(idx, reason: .skippedTo)
-      evaluateAutoplay()
+      syncPlayer(startingAt: idx, autoplay: startPlaying)
+      if trackSourceManager.pending == nil {
+        evaluateAutoplay()
+      }
     } else {
-      clearSleepTimer()
-      player.removeAllItems()
-      emitQueueChanged(reason: .clear)
-      emitPlaybackState(.idle)
+      resetToEmptyQueue(reason: .clear, emitIdle: true)
     }
   }
 
   func clear() {
-    clearSleepTimer()
     autoplayManager.cancel(player: player)
     trackSourceManager.cancel()
     trackSourceManager.resetAttemptState()
-    player.pause()
-    player.removeAllItems()
-    playerItemsByIndex.removeAll()
     queueManager.clear()
     autoplayManager.bumpQueueVersion()
+    playerItemsByIndex.removeAll()
+    resetToEmptyQueue(reason: .clear, emitIdle: true)
+    AudioUtils.cleanupTempFiles()
+  }
+
+  func applyMetadata(_ newMetadata: Metadata) {
+    metadata = newMetadata
+    if isActiveForLockScreen {
+      MediaController.shared.updateNowPlayingInfo(for: self)
+    }
+    emitMetadataChanged(newMetadata)
+  }
+
+  private func resetToEmptyQueue(reason: QueueChangedReason, emitIdle: Bool) {
+    clearSleepTimer()
+    icyMetadataManager.reset()
+    hasError = false
+    isEnded = false
     metadata = nil
-    emitQueueChanged(reason: .clear)
+    player.pause()
+    player.removeAllItems()
+    #if os(iOS) && canImport(CarPlay)
+    CarPlayManager.shared.setActiveTrackId(nil)
+    #endif
+    if isActiveForLockScreen {
+      MediaController.shared.updateNowPlayingInfo(for: self)
+    }
+    emitQueueChanged(reason: reason)
+    if emitIdle {
+      emitIsPlayingIfChanged(false)
+      emitPlaybackState(.idle)
+    }
+    emitProgress()
+  }
+
+  private func seekAndMaybeResume(to seconds: Double, shouldResume: Bool) {
+    if seconds > 0 {
+      let time = CMTime(seconds: seconds, preferredTimescale: 1000)
+      player.seek(to: time, toleranceBefore: .zero, toleranceAfter: .zero) { [weak self] _ in
+        guard let self else { return }
+        self.emitProgress()
+        if shouldResume { self.play(at: self.currentRate) }
+      }
+    } else if shouldResume {
+      play(at: currentRate)
+    }
   }
 
   // MARK: - Autoplay & Sleep Timer
@@ -487,8 +658,9 @@ class AudioPlaylist: NSObject, LockScreenPlayable {
 
   func setTrackSourceListenerEnabled(_ enabled: Bool) {
     trackSourceManager.hasListener = enabled
-    if !enabled {
+    if !enabled && trackSourceManager.pending != nil {
       trackSourceManager.cancel()
+      emitPlaybackState(player.currentItem != nil ? .ready : .idle)
     }
   }
 
@@ -497,17 +669,11 @@ class AudioPlaylist: NSObject, LockScreenPlayable {
   }
 
   private func cancelTrackSourceIfFrom(_ fromIndex: Int) {
-    guard let pending = trackSourceManager.pending, pending.index >= fromIndex else { return }
-    trackSourceManager.cancel()
-    trackSourceManager.resetAttemptState()
+    trackSourceManager.cancelIfFrom(fromIndex)
   }
 
   private func cancelTrackSourceIfInRange(_ low: Int, _ high: Int) {
-    guard let pending = trackSourceManager.pending,
-          pending.index >= low,
-          pending.index <= high else { return }
-    trackSourceManager.cancel()
-    trackSourceManager.resetAttemptState()
+    trackSourceManager.cancelIfInRange(low, high)
   }
 
   func setSleepTimer(_ durationSeconds: Double) {
@@ -529,15 +695,9 @@ class AudioPlaylist: NSObject, LockScreenPlayable {
       : .advance
   }
 
-  func setActiveForLockScreen(_ active: Bool, metadata: Metadata?, options: RemoteControlConfig?) {
-    if active {
-      if let metadata { self.metadata = metadata }
-      remoteControlConfig = options
-      MediaController.shared.setActivePlayable(self, options: options)
-    } else {
-      isActiveForLockScreen = false
-      MediaController.shared.setActivePlayable(nil)
-    }
+  func setActiveForLockScreen(options: RemoteControlConfig?) {
+    remoteControlConfig = options
+    MediaController.shared.setActivePlayable(self, options: options)
   }
 
   func handleMediaServicesReset() {
@@ -545,13 +705,12 @@ class AudioPlaylist: NSObject, LockScreenPlayable {
     let pos = currentTime
     let shouldResume = wasPlaying
     syncPlayer(startingAt: idx, autoplay: false)
-    Task {
-      await seekTo(seconds: pos)
-      if shouldResume { play(at: currentRate) }
-    }
+    seekAndMaybeResume(to: pos, shouldResume: shouldResume)
   }
 
   func destroy() {
+    guard !isDestroyed else { return }
+    isDestroyed = true
     clearSleepTimer()
     autoplayManager.cancel(player: player)
     trackSourceManager.cancel()
@@ -567,12 +726,13 @@ class AudioPlaylist: NSObject, LockScreenPlayable {
     }
     cancellables.removeAll()
     if isActiveForLockScreen {
-      MediaController.shared.setActivePlayable(nil)
       isActiveForLockScreen = false
+      MediaController.shared.setActivePlayable(nil)
     }
     player.pause()
     player.removeAllItems()
     playerItemsByIndex.removeAll()
+    AudioUtils.cleanupTempFiles()
   }
 
   deinit {

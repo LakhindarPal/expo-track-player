@@ -1,5 +1,4 @@
-import type { NativeModule } from "expo";
-import type { EventSubscription } from "expo-modules-core";
+import type { EventSubscription, NativeModule } from "expo";
 
 import type {
   AudioMetadata,
@@ -72,6 +71,8 @@ export const Event = {
   RemoteBackward: "remote-jump-backward",
   /** Fired when the user triggers stop from system/lock-screen controls. */
   RemoteStop: "remote-stop",
+  /** Fired when the user taps the heart/favorite button from system media controls (Android notification/Auto/Wear, iOS CarPlay/Watch). */
+  RemoteFavorite: "remote-favorite",
 } as const;
 
 export type Event = (typeof Event)[keyof typeof Event];
@@ -104,6 +105,7 @@ export const INTERNAL_REMOTE_SEEK = "remoteSeek";
 export const INTERNAL_REMOTE_FORWARD = "remoteForward";
 export const INTERNAL_REMOTE_BACKWARD = "remoteBackward";
 export const INTERNAL_REMOTE_STOP = "remoteStop";
+export const INTERNAL_REMOTE_FAVORITE = "remoteFavorite";
 
 export interface InternalStateChangeEvent {
   state: PlaybackState;
@@ -196,7 +198,8 @@ export type InternalRemoteEventName =
   | typeof INTERNAL_REMOTE_SEEK
   | typeof INTERNAL_REMOTE_FORWARD
   | typeof INTERNAL_REMOTE_BACKWARD
-  | typeof INTERNAL_REMOTE_STOP;
+  | typeof INTERNAL_REMOTE_STOP
+  | typeof INTERNAL_REMOTE_FAVORITE;
 
 export type InternalEventMap = {
   [INTERNAL_PROGRESS_UPDATE]: (event: InternalPlaybackProgressEvent) => void;
@@ -225,6 +228,7 @@ export type InternalEventMap = {
   [INTERNAL_REMOTE_FORWARD]: (event: RemoteForwardEvent) => void;
   [INTERNAL_REMOTE_BACKWARD]: (event: RemoteBackwardEvent) => void;
   [INTERNAL_REMOTE_STOP]: () => void;
+  [INTERNAL_REMOTE_FAVORITE]: () => void;
 };
 
 export type InternalEventName = keyof InternalEventMap;
@@ -235,7 +239,6 @@ export interface NativeAudioModule extends NativeModule<InternalEventMap> {
     eventName: K,
     listener: InternalEventMap[K],
   ): EventSubscription;
-  removeListeners(count: number): void;
 
   setup(options?: SetupOptions): Promise<void>;
 

@@ -50,23 +50,42 @@ class MockAudio {
   preservesPitch = false;
   volume = 1;
   playbackRate = 1;
-  duration = 120;
-  readyState = 1;
+  duration = NaN;
+  readyState = 0;
   ended = false;
   error: MediaError | null = null;
-  buffered: { length: number; end: (index: number) => number } = {
-    length: 1,
-    end: () => 45,
+  buffered: { length: number; start: (index: number) => number; end: (index: number) => number } = {
+    length: 0,
+    start: () => 0,
+    end: () => 0,
   };
   throwOnCurrentTime = false;
   private _currentTime = 0;
   private listeners = new Map<string, Set<EventListener>>();
 
-  load = jest.fn();
+  load = jest.fn(() => {
+    this.readyState = 0;
+    this.ended = false;
+    this.error = null;
+    this._currentTime = 0;
+  });
   pause = jest.fn();
+  removeAttribute = jest.fn((name: string) => {
+    if (name === "src") {
+      this.src = "";
+      this.readyState = 0;
+      this.duration = NaN;
+      this.ended = false;
+      this.error = null;
+      this.buffered = { length: 0, start: () => 0, end: () => 0 };
+    }
+  });
   play = jest.fn(() => {
     if (MockAudio.nextPlayResult) {
       return MockAudio.nextPlayResult();
+    }
+    if (!this.src || this.error !== null) {
+      return Promise.reject(Object.assign(new Error("no source"), { name: "NotSupportedError" }));
     }
     return Promise.resolve();
   });
@@ -83,7 +102,11 @@ class MockAudio {
     if (this.throwOnCurrentTime) {
       throw new Error("seek failed");
     }
-    this._currentTime = val;
+    if (!Number.isFinite(val)) {
+      return;
+    }
+    const max = Number.isFinite(this.duration) && this.duration >= 0 ? this.duration : Infinity;
+    this._currentTime = Math.max(0, Math.min(val, max));
   }
 
   addEventListener(event: string, handler: EventListener): void {
@@ -97,7 +120,21 @@ class MockAudio {
   }
 
   dispatch(event: string): void {
-    this.listeners.get(event)?.forEach((handler) => handler(new Event(event)));
+    if (event === "loadedmetadata" && this.readyState < 1) {
+      this.readyState = 1;
+      if (!Number.isFinite(this.duration)) {
+        this.duration = 120;
+      }
+    }
+    if (event === "canplay" && this.readyState < 3) {
+      this.readyState = 3;
+      if (!Number.isFinite(this.duration)) {
+        this.duration = 120;
+      }
+    }
+    const ev = new Event(event);
+    Object.defineProperty(ev, "target", { value: this });
+    this.listeners.get(event)?.forEach((handler) => handler(ev));
   }
 
   listenerCount(event: string): number {
@@ -126,10 +163,17 @@ describe("WebTrackPlayer & Web Helpers Comprehensive Tests", () => {
     (globalThis as { Audio?: unknown }).Audio = MockAudio;
   };
 
-  const makeStreamResponse = (metaint: string | null, chunks: (Uint8Array | undefined)[]) => {
+  const makeStreamResponse = (
+    metaint: string | null,
+    chunks: (Uint8Array | undefined)[],
+    options: { ok?: boolean; hasBody?: boolean; signal?: AbortSignal } = {},
+  ) => {
     let idx = 0;
     const reader = {
       read: jest.fn(async () => {
+        if (options.signal?.aborted) {
+          throw Object.assign(new Error("aborted"), { name: "AbortError" });
+        }
         if (idx >= chunks.length) {
           return { done: true, value: undefined };
         }
@@ -138,10 +182,11 @@ describe("WebTrackPlayer & Web Helpers Comprehensive Tests", () => {
       cancel: jest.fn().mockResolvedValue(undefined),
     };
     return {
+      ok: options.ok ?? true,
       headers: {
         get: (name: string) => (name.toLowerCase() === "icy-metaint" ? metaint : null),
       },
-      body: { getReader: () => reader },
+      body: options.hasBody === false ? null : { getReader: () => reader },
       _reader: reader,
     };
   };
@@ -169,10 +214,20 @@ describe("WebTrackPlayer & Web Helpers Comprehensive Tests", () => {
     expect(isAbortError(null)).toBe(false);
   });
 
-  test("WebTrackPlayer keeps currentIndex aligned across insert/remove/move and clears on stop", () => {
+  test("WebTrackPlayer keeps currentIndex aligned across insert/remove/move and keeps queue on stop", () => {
+    jest.useFakeTimers();
     const player = new WebTrackPlayer();
-    const queueEvents: { reason: string; tracks: { id: string }[]; playbackOrder: number[] }[] = [];
+    const queueEvents: {
+      reason: string;
+      currentIndex: number;
+      tracks: { id: string }[];
+      playbackOrder: number[];
+    }[] = [];
+    const sleepStates: unknown[] = [];
     player.addListener(INTERNAL_QUEUE_CHANGED, (evt) => queueEvents.push(evt as never));
+    player.addListener(INTERNAL_SLEEP_TIMER_CHANGED, (evt) =>
+      sleepStates.push((evt as { timer: unknown }).timer),
+    );
 
     player.setQueue([
       { id: "a", uri: "a.mp3" },
@@ -181,17 +236,27 @@ describe("WebTrackPlayer & Web Helpers Comprehensive Tests", () => {
     ]);
     player.skipTo(1);
     player.insertTrack(0, { id: "x", uri: "x.mp3" });
+    expect(queueEvents[queueEvents.length - 1].currentIndex).toBe(2);
     player.moveTrack(2, 0);
+    expect(queueEvents[queueEvents.length - 1].currentIndex).toBe(0);
     player.removeTrack(1);
 
     const last = queueEvents[queueEvents.length - 1];
     expect(last.tracks.map((t) => t.id)).toEqual(["b", "a", "c"]);
+    expect(last.currentIndex).toBe(0);
+    expect(last.playbackOrder).toEqual([0, 1, 2]);
 
     player.setSleepTimer(30);
     player.stop();
-    const stopped = queueEvents[queueEvents.length - 1];
-    expect(stopped.reason).toBe("clear");
-    expect(stopped.tracks).toEqual([]);
+    // Non-destructive stop() keeps queue and sleep timer intact; clearQueue() wipes both.
+    expect(queueEvents[queueEvents.length - 1].tracks.map((t) => t.id)).toEqual(["b", "a", "c"]);
+    expect((sleepStates[sleepStates.length - 1] as { mode: string }).mode).toBe("duration");
+    player.clearQueue();
+    const cleared = queueEvents[queueEvents.length - 1];
+    expect(cleared.reason).toBe("clear");
+    expect(cleared.tracks).toEqual([]);
+    expect(cleared.currentIndex).toBe(-1);
+    expect(sleepStates[sleepStates.length - 1]).toBeNull();
   });
 
   test("WebTrackPlayer emits trackChanged with reason moved when moveTrack shifts active index", () => {
@@ -393,16 +458,21 @@ describe("WebTrackPlayer & Web Helpers Comprehensive Tests", () => {
     expect(speeds).toEqual([2, 0.1, 1.25]);
   });
 
-  test("WebTrackPlayer Autoplay requests on last track, promotes on next(), and ignores stale requestId", () => {
+  test("WebTrackPlayer Autoplay waits on next() when requested, promotes preloaded track on next(), and ignores stale requestId", () => {
+    installMockAudio();
     const player = new WebTrackPlayer();
     let lastReq: { requestId: string; currentIndex: number } | null = null;
     const transitions: { track: number; reason: string }[] = [];
+    const states: PlaybackState[] = [];
 
     player.addListener(INTERNAL_AUTOPLAY_TRACK_REQUESTED, (evt) => {
       lastReq = evt as { requestId: string; currentIndex: number };
     });
     player.addListener(INTERNAL_TRACK_CHANGED, (evt) => {
       transitions.push(evt as { track: number; reason: string });
+    });
+    player.addListener(INTERNAL_STATE_CHANGED, (evt) => {
+      states.push(evt.state);
     });
 
     player.setQueue([
@@ -413,14 +483,24 @@ describe("WebTrackPlayer & Web Helpers Comprehensive Tests", () => {
     player.skipTo(1);
 
     expect(lastReq).not.toBeNull();
-    const reqId = lastReq!.requestId;
+    const req1 = lastReq!.requestId;
 
+    // Waiting-for-next path: stale requestId ignored, valid resolve promotes immediately
     player.setAutoplayTrack("stale-id", { id: "bad", uri: "bad.mp3" });
     player.next();
+    expect(states[states.length - 1]).toBe(PlaybackState.Buffering);
     expect(transitions.some((t) => t.reason === "autoplay")).toBe(false);
 
-    player.setAutoplayTrack(reqId, { id: "rec", uri: "rec.mp3" });
-    expect(transitions.some((t) => t.reason === "autoplay")).toBe(true);
+    player.setAutoplayTrack(req1, { id: "rec1", uri: "rec1.mp3" });
+    expect(transitions[transitions.length - 1]).toEqual({ track: 2, reason: "autoplay" });
+
+    // Preloaded promotion path: resolve BEFORE calling next()
+    const req2 = lastReq!.requestId;
+    expect(req2).not.toBe(req1);
+    player.setAutoplayTrack(req2, { id: "rec2", uri: "rec2.mp3" });
+    player.next();
+    expect(transitions[transitions.length - 1]).toEqual({ track: 3, reason: "autoplay" });
+    player.destroy();
   });
 
   test("WebTrackPlayer sleep timer triggers cleanly and clearSleepTimer cancels it", () => {
@@ -458,11 +538,14 @@ describe("WebTrackPlayer & Web Helpers Comprehensive Tests", () => {
     expect(ended).toHaveBeenCalledTimes(1);
   });
 
-  test("WebTrackPlayer handles missing error listener cleanly", () => {
+  test("WebTrackPlayer handles missing error listener cleanly when an error fires", () => {
+    installMockAudio();
     const player = new WebTrackPlayer();
-    const errors: unknown[] = [];
-    player.addListener(INTERNAL_PLAYBACK_ERROR, (e) => errors.push(e));
-    expect(errors).toEqual([]);
+    player.setQueue([{ id: "err", uri: "https://example.com/err.mp3" }]);
+    const audio = MockAudio.instances[0];
+    audio.error = { code: 2, message: "network down" } as MediaError;
+    expect(() => audio.dispatch("error")).not.toThrow();
+    player.destroy();
   });
 
   test("MediaSessionController registers all commands, uses configured intervals, and reasserts once", () => {
@@ -488,6 +571,7 @@ describe("WebTrackPlayer & Web Helpers Comprehensive Tests", () => {
       next: jest.fn(),
       previous: jest.fn(),
       seekTo: jest.fn(),
+      seekRelative: jest.fn(),
       emit,
     };
 
@@ -631,7 +715,7 @@ describe("WebTrackPlayer & Web Helpers Comprehensive Tests", () => {
     const primary = MockAudio.instances[0];
 
     expect(engine.currentTime).toBe(0);
-    expect(engine.duration).toBe(120);
+    expect(engine.duration).toBe(0);
 
     // Load without and with autoplay
     engine.load("https://example.com/1.mp3", false);
@@ -647,6 +731,8 @@ describe("WebTrackPlayer & Web Helpers Comprehensive Tests", () => {
     expect(primary.play).toHaveBeenCalledTimes(1);
 
     // DOM event callbacks
+    primary.duration = 120;
+    primary.buffered = { length: 1, start: () => 0, end: () => 45 };
     primary.dispatch("playing");
     primary.dispatch("waiting");
     primary.dispatch("canplay");
@@ -666,10 +752,10 @@ describe("WebTrackPlayer & Web Helpers Comprehensive Tests", () => {
     primary.currentTime = 12;
     primary.dispatch("timeupdate");
     expect(callbacks.onTimeUpdate).toHaveBeenLastCalledWith(12, 120, 45);
-    primary.buffered = { length: 0, end: () => 0 };
+    primary.buffered = { length: 0, start: () => 0, end: () => 0 };
     primary.dispatch("timeupdate");
     expect(callbacks.onTimeUpdate).toHaveBeenLastCalledWith(12, 120, 12);
-    primary.buffered = { length: 1, end: () => NaN };
+    primary.buffered = { length: 1, start: () => 0, end: () => NaN };
     primary.dispatch("timeupdate");
     expect(callbacks.onTimeUpdate).toHaveBeenLastCalledWith(12, 120, 12);
 
@@ -832,6 +918,8 @@ describe("WebTrackPlayer & Web Helpers Comprehensive Tests", () => {
     audio.dispatch("canplay");
     audio.dispatch("playing");
     expect(playingEvents[playingEvents.length - 1]).toBe(true);
+    audio.duration = 120;
+    audio.buffered = { length: 1, start: () => 0, end: () => 45 };
     audio.currentTime = 2;
     audio.dispatch("timeupdate");
     expect(progressEvents[progressEvents.length - 1]).toEqual({
@@ -846,15 +934,16 @@ describe("WebTrackPlayer & Web Helpers Comprehensive Tests", () => {
     expect(playingEvents[playingEvents.length - 1]).toBe(false);
     expect(states[states.length - 1].state).toBe(PlaybackState.Ready);
 
-    // previous() <= 3s at index 0 with RepeatMode.None seeks to 0
-    audio.currentTime = 2;
-    player.previous();
-    expect(audio.currentTime).toBe(0);
-
-    // previous() > 3s seeks to 0
+    // previous() at index 0 with RepeatMode.None seeks to 0 regardless of position
     audio.currentTime = 10;
     player.previous();
     expect(audio.currentTime).toBe(0);
+
+    // previous() on later track skips to previous even past 3s
+    player.skipTo(1);
+    audio.currentTime = 10;
+    player.previous();
+    expect(transitions[transitions.length - 1]).toEqual({ track: 0, reason: "skipped-previous" });
 
     // RepeatMode.Queue wraps previous/next
     player.setRepeatMode(RepeatMode.Queue);
@@ -946,7 +1035,7 @@ describe("WebTrackPlayer & Web Helpers Comprehensive Tests", () => {
     expect(playingEvents).toContain(false);
   });
 
-  test("WebIcyMetadataExtractor handles streaming, dedup, invalid headers, errors, and abort", async () => {
+  test("WebIcyMetadataExtractor handles streaming, dedup, invalid headers, !ok, errors, and mid-stream abort", async () => {
     const received: unknown[] = [];
     const extractor = new WebIcyMetadataExtractor((m) => received.push(m));
 
@@ -954,17 +1043,30 @@ describe("WebTrackPlayer & Web Helpers Comprehensive Tests", () => {
     extractor.start("");
 
     // Missing icy-metaint header
-    globalThis.fetch = jest
-      .fn()
-      .mockResolvedValue(makeStreamResponse(null, [])) as unknown as typeof fetch;
+    const fetchMock = jest.fn();
+    globalThis.fetch = fetchMock as unknown as typeof fetch;
+    fetchMock.mockResolvedValueOnce(makeStreamResponse(null, []));
     extractor.start("https://example.com/no-header");
+    await flushPromises();
+    expect(fetchMock).toHaveBeenLastCalledWith("https://example.com/no-header", {
+      headers: { "Icy-MetaData": "1" },
+      signal: expect.any(AbortSignal),
+    });
+    expect(received).toHaveLength(0);
+
+    // !response.ok and null body are ignored cleanly
+    fetchMock.mockResolvedValueOnce(makeStreamResponse("4", [], { ok: false }));
+    extractor.start("https://example.com/http-500");
+    await flushPromises();
+    expect(received).toHaveLength(0);
+
+    fetchMock.mockResolvedValueOnce(makeStreamResponse("4", [], { hasBody: false }));
+    extractor.start("https://example.com/no-body");
     await flushPromises();
     expect(received).toHaveLength(0);
 
     // Invalid icy-metaint header
-    globalThis.fetch = jest
-      .fn()
-      .mockResolvedValue(makeStreamResponse("0", [])) as unknown as typeof fetch;
+    fetchMock.mockResolvedValueOnce(makeStreamResponse("0", []));
     extractor.start("https://example.com/bad-header");
     await flushPromises();
     expect(received).toHaveLength(0);
@@ -976,27 +1078,39 @@ describe("WebTrackPlayer & Web Helpers Comprehensive Tests", () => {
     frame[4] = paddedLen / 16;
     frame.set(new TextEncoder().encode(rawMeta), 5);
     const resp = makeStreamResponse("4", [undefined, frame, frame]);
-    globalThis.fetch = jest.fn().mockResolvedValue(resp) as unknown as typeof fetch;
+    fetchMock.mockResolvedValueOnce(resp);
     extractor.start("https://example.com/stream");
     await flushPromises();
-    expect(received).toHaveLength(1);
+    expect(received).toEqual([
+      { artist: "Band", title: "Track", raw: "StreamTitle='Band - Track';" },
+    ]);
     expect(resp._reader.cancel).toHaveBeenCalledTimes(1);
 
-    // Stop resets lastSignature and aborts controller cleanly
+    // Stop resets lastSignature so next identical frame emits again
     extractor.stop();
-    globalThis.fetch = jest
-      .fn()
-      .mockResolvedValue(makeStreamResponse("4", [frame])) as unknown as typeof fetch;
+    fetchMock.mockResolvedValueOnce(makeStreamResponse("4", [frame]));
     extractor.start("https://example.com/stream");
     await flushPromises();
     expect(received).toHaveLength(2);
+    expect(received[1]).toEqual(received[0]);
 
-    // Fetch rejection is swallowed cleanly
-    globalThis.fetch = jest
-      .fn()
-      .mockRejectedValue(new Error("CORS blocked")) as unknown as typeof fetch;
+    // Mid-stream abort triggers AbortController signal while fetch is still pending
+    let capturedSignal: AbortSignal | undefined;
+    fetchMock.mockImplementationOnce((_url: string, init: { signal?: AbortSignal }) => {
+      capturedSignal = init?.signal;
+      return new Promise(() => {});
+    });
+    extractor.start("https://example.com/hanging");
+    expect(capturedSignal?.aborted).toBe(false);
+    extractor.stop();
+    expect(capturedSignal?.aborted).toBe(true);
+
+    // Fetch rejection is swallowed cleanly without emitting metadata
+    const countBeforeReject = received.length;
+    fetchMock.mockRejectedValueOnce(new Error("CORS blocked"));
     extractor.start("https://example.com/cors");
     await flushPromises();
+    expect(received).toHaveLength(countBeforeReject);
     extractor.stop();
   });
 
@@ -1008,6 +1122,7 @@ describe("WebTrackPlayer & Web Helpers Comprehensive Tests", () => {
       next: jest.fn(),
       previous: jest.fn(),
       seekTo: jest.fn(),
+      seekRelative: jest.fn(),
       emit: jest.fn(),
     };
 
@@ -1141,6 +1256,7 @@ describe("WebTrackPlayer & Web Helpers Comprehensive Tests", () => {
 
     // Reactive error retry preserves position & resumes, max 1 retry per load
     activeAudio().dispatch("playing");
+    activeAudio().dispatch("loadedmetadata");
     activeAudio().currentTime = 42;
     activeAudio().error = { code: 2, message: "HTTP 403" } as MediaError;
     activeAudio().dispatch("error");
@@ -1148,11 +1264,16 @@ describe("WebTrackPlayer & Web Helpers Comprehensive Tests", () => {
     expect(sourceRequests[2]).toMatchObject({ index: 1, reason: "error" });
     expect(errors).toHaveLength(0);
 
+    activeAudio().play.mockClear();
     player.resolveTrackSource(sourceRequests[2].requestId, {
       uri: "https://example.com/exp-retry.mp3",
     });
     expect(activeAudio().src).toBe("https://example.com/exp-retry.mp3");
+    // Real readyState=0 defers seek until loadedmetadata arrives
+    expect(activeAudio().currentTime).toBe(0);
+    activeAudio().dispatch("loadedmetadata");
     expect(activeAudio().currentTime).toBe(42);
+    expect(activeAudio().play).toHaveBeenCalledTimes(1);
 
     // Second error on same load fails immediately (no infinite loop)
     activeAudio().error = { code: 2, message: "HTTP 403 again" } as MediaError;
@@ -1168,6 +1289,7 @@ describe("WebTrackPlayer & Web Helpers Comprehensive Tests", () => {
     player.resolveTrackSource(sourceRequests[3].requestId, {
       uri: "https://example.com/late.mp3",
     });
+    expect(activeAudio().src).toBe("");
     expect(errors).toHaveLength(1);
   });
 
@@ -1461,11 +1583,13 @@ describe("WebTrackPlayer & Web Helpers Comprehensive Tests", () => {
     player.previous();
     expect(autoplayTracks[autoplayTracks.length - 1]).toBeNull();
 
-    // stop() clears
+    // stop() preserves queue & autoplay; clearQueue() clears
     player.skipTo(2);
     seedPreload("r6");
     expect(autoplayTracks[autoplayTracks.length - 1]?.id).toBe("r6");
     player.stop();
+    expect(autoplayTracks[autoplayTracks.length - 1]?.id).toBe("r6");
+    player.clearQueue();
     expect(autoplayTracks[autoplayTracks.length - 1]).toBeNull();
 
     // Promotion on next() clears
@@ -1648,7 +1772,7 @@ describe("WebTrackPlayer & Web Helpers Comprehensive Tests", () => {
     );
     player.setTrackSourceListenerEnabled(true);
 
-    // removeTrack(0) shifts pending index 1 -> late resolve must NOT patch wrong track
+    // removeTrack(0) cancels pending request at 1, shifts t1 to 0, and re-requests at index 0
     player.setQueue([
       { id: "t0", uri: "https://example.com/0.mp3" },
       { id: "t1", uri: "" },
@@ -1656,41 +1780,48 @@ describe("WebTrackPlayer & Web Helpers Comprehensive Tests", () => {
     ]);
     player.skipTo(1);
     expect(requests).toHaveLength(1);
-    const reqAfterRemove = requests[0].requestId;
+    const staleRemoveReq = requests[0].requestId;
     player.removeTrack(0);
+    expect(requests).toHaveLength(2);
+    expect(requests[1].index).toBe(0);
     const countAfterRemove = queueEvents.length;
-    player.resolveTrackSource(reqAfterRemove, { uri: "https://example.com/late-remove.mp3" });
+    player.resolveTrackSource(staleRemoveReq, { uri: "https://example.com/late-remove.mp3" });
     expect(queueEvents).toHaveLength(countAfterRemove);
     expect(queueEvents[queueEvents.length - 1].tracks[1].uri).toBe("https://example.com/2.mp3");
 
-    // insertTrack(0, ...) shifts pending index 1 -> late resolve ignored
+    // insertTrack(0, ...) cancels stale index 1 request and re-requests at shifted index 2
     player.setQueue([
       { id: "t0", uri: "https://example.com/0.mp3" },
       { id: "t1", uri: "" },
     ]);
     player.skipTo(1);
-    expect(requests).toHaveLength(2);
-    const reqAfterInsert = requests[1].requestId;
+    const staleInsertReq = requests[requests.length - 1].requestId;
+    const countBeforeInsert = requests.length;
     player.insertTrack(0, { id: "new0", uri: "https://example.com/new0.mp3" });
+    expect(requests).toHaveLength(countBeforeInsert + 1);
+    expect(requests[requests.length - 1].index).toBe(2);
     const countAfterInsert = queueEvents.length;
-    player.resolveTrackSource(reqAfterInsert, { uri: "https://example.com/late-insert.mp3" });
+    player.resolveTrackSource(staleInsertReq, { uri: "https://example.com/late-insert.mp3" });
     expect(queueEvents).toHaveLength(countAfterInsert);
 
-    // moveTrack(0, 1) moves across pending index 1 -> late resolve ignored
+    // moveTrack(0, 1) cancels stale index 1 request and re-requests at moved index 0
     player.setQueue([
       { id: "t0", uri: "https://example.com/0.mp3" },
       { id: "t1", uri: "" },
     ]);
     player.skipTo(1);
-    expect(requests).toHaveLength(3);
-    const reqAfterMove = requests[2].requestId;
+    const staleMoveReq = requests[requests.length - 1].requestId;
+    const countBeforeMove = requests.length;
     player.moveTrack(0, 1);
+    expect(requests).toHaveLength(countBeforeMove + 1);
+    expect(requests[requests.length - 1].index).toBe(0);
     const countAfterMove = queueEvents.length;
-    player.resolveTrackSource(reqAfterMove, { uri: "https://example.com/late-move.mp3" });
+    player.resolveTrackSource(staleMoveReq, { uri: "https://example.com/late-move.mp3" });
     expect(queueEvents).toHaveLength(countAfterMove);
+    player.destroy();
   });
 
-  test("WebTrackPlayer replaces sleep timer modes atomically and cancels active duration timer on stop/clearQueue", () => {
+  test("WebTrackPlayer replaces sleep timer modes atomically, keeps timer on stop(), and cancels on clearQueue()", () => {
     jest.useFakeTimers();
     try {
       installMockAudio();
@@ -1731,15 +1862,15 @@ describe("WebTrackPlayer & Web Helpers Comprehensive Tests", () => {
       activeAudio().dispatch("ended");
       expect(triggered).toEqual([{ mode: "tracks" }]);
 
-      // stop() and clearQueue() cancel active duration timer silently
+      // stop() keeps active duration timer (still fires); clearQueue() cancels it silently
       triggered.length = 0;
       player.setSleepTimer(5);
       player.stop();
+      expect((states[states.length - 1] as { mode: string }).mode).toBe("duration");
       jest.advanceTimersByTime(5_000);
-      expect(triggered).toEqual([]);
-      expect(states[states.length - 1]).toBeNull();
+      expect(triggered).toEqual([{ mode: "duration" }]);
 
-      player.setQueue([{ id: "t2", uri: "https://example.com/2.mp3" }]);
+      triggered.length = 0;
       player.setSleepTimer(5);
       player.clearQueue();
       jest.advanceTimersByTime(5_000);
@@ -1784,5 +1915,478 @@ describe("WebTrackPlayer & Web Helpers Comprehensive Tests", () => {
     const parsed = parseIcyPayload(payloads[0]);
     expect(parsed?.artist).toBe("Beyoncé");
     expect(parsed?.title).toBe("Déjà Vu");
+  });
+
+  test("WebTrackPlayer empty-to-nonempty add/insert, non-destructive stop vs clearQueue, preload checks, and final-track sleep timer+ended", () => {
+    installMockAudio();
+    const player = new WebTrackPlayer();
+    const states: PlaybackState[] = [];
+    const ended: number[] = [];
+    const sleepTriggered: string[] = [];
+    const trackEvents: number[] = [];
+    const errorEvents: { code: string; message: string }[] = [];
+
+    player.addListener(INTERNAL_STATE_CHANGED, (e) => states.push(e.state));
+    player.addListener(INTERNAL_PLAYBACK_ENDED, (e) => ended.push(e.track));
+    player.addListener(INTERNAL_SLEEP_TIMER_COMPLETE, (e) => sleepTriggered.push(e.mode));
+    player.addListener(INTERNAL_TRACK_CHANGED, (e) => trackEvents.push(e.track));
+    player.addListener(INTERNAL_PLAYBACK_ERROR, (e) => errorEvents.push(e));
+
+    const primary = MockAudio.instances[0];
+    // addTracks on empty queue loads track 0 paused and emits TrackChanged(0)
+    player.addTracks([{ id: "first", uri: "https://example.com/first.mp3", title: "First" }]);
+    expect(trackEvents).toEqual([0]);
+    expect(primary.src).toBe("https://example.com/first.mp3");
+    expect(primary.play).not.toHaveBeenCalled();
+    primary.dispatch("canplay");
+
+    // stop() pauses and seeks to 0 while keeping queue loaded; clearQueue() clears <audio>.src
+    player.stop();
+    expect(primary.src).toBe("https://example.com/first.mp3");
+    expect(states[states.length - 1]).toBe(PlaybackState.Ready);
+    player.clearQueue();
+    expect(primary.src).toBe("");
+    expect(states[states.length - 1]).toBe(PlaybackState.Idle);
+
+    // insertTracks on empty queue loads track 0
+    player.insertTracks(0, [{ id: "solo", uri: "https://example.com/solo.mp3" }]);
+    expect(primary.src).toBe("https://example.com/solo.mp3");
+
+    // Last track ending under RepeatMode.None with sleepTimer(1) emits BOTH SleepTimerTriggered and PlaybackEnded
+    player.play();
+    player.setSleepTimerTracks(1);
+    MockAudio.instances[MockAudio.instances.length - 1].dispatch("ended");
+    expect(sleepTriggered).toEqual(["tracks"]);
+    expect(ended).toEqual([0]);
+    expect(states[states.length - 1]).toBe(PlaybackState.Ended);
+
+    // HtmlAudioEngine preload promotion checks readyState >= 3 and error immediately
+    const engineStates: string[] = [];
+    const engineErrors: string[] = [];
+    const engine = new HtmlAudioEngine({
+      onStateChange: (s) => engineStates.push(s),
+      onEnded: jest.fn(),
+      onTimeUpdate: jest.fn(),
+      onError: (_code, msg) => engineErrors.push(msg),
+    });
+    engine.preload("https://example.com/ready.mp3");
+    const preReady = MockAudio.instances[MockAudio.instances.length - 1];
+    preReady.readyState = 4;
+    engine.load("https://example.com/ready.mp3", false);
+    expect(engineStates[engineStates.length - 1]).toBe("ready");
+
+    engine.preload("https://example.com/broken.mp3");
+    const preBroken = MockAudio.instances[MockAudio.instances.length - 1];
+    preBroken.error = { code: 2, message: "Preload net err" } as MediaError;
+    engine.load("https://example.com/broken.mp3", true);
+    expect(engineErrors).toHaveLength(1);
+    expect(preBroken.play).not.toHaveBeenCalled();
+
+    // play/pause/seekTo while pending TrackSourceRequested update the active request cleanly
+    primary.play.mockClear();
+    const sourceRequests: { requestId: string; index: number }[] = [];
+    player.addListener(INTERNAL_TRACK_SOURCE_REQUESTED, (e) => sourceRequests.push(e));
+    player.setTrackSourceListenerEnabled(true);
+    player.setQueue([{ id: "lazy", uri: "" }]);
+    expect(sourceRequests).toHaveLength(1);
+    expect(states[states.length - 1]).toBe(PlaybackState.Buffering);
+
+    player.play();
+    player.seekTo(18);
+    player.pause();
+    player.resolveTrackSource(sourceRequests[0].requestId, {
+      uri: "https://example.com/resolved.mp3",
+    });
+    expect(primary.currentTime).toBe(0);
+    primary.dispatch("loadedmetadata");
+    expect(primary.currentTime).toBe(18);
+    expect(primary.play).not.toHaveBeenCalled();
+
+    // Missing URI in resolved patch emits PlaybackError instead of silently staying unplayable
+    player.setQueue([{ id: "still-missing", uri: "" }]);
+    const secondReq = sourceRequests[sourceRequests.length - 1].requestId;
+    player.resolveTrackSource(secondReq, { headers: { Authorization: "Bearer x" } });
+    expect(errorEvents).toEqual([
+      { code: "network", message: "Track source URI is missing", trackIndex: 0 },
+    ]);
+    expect(states[states.length - 1]).toBe(PlaybackState.Error);
+
+    // Disabling TrackSourceRequested listener cancels pending wait cleanly out of Buffering
+    player.setQueue([{ id: "cancelled", uri: "" }]);
+    expect(states[states.length - 1]).toBe(PlaybackState.Buffering);
+    player.setTrackSourceListenerEnabled(false);
+    expect(states[states.length - 1]).toBe(PlaybackState.Ready);
+
+    engine.destroy();
+    player.destroy();
+  });
+
+  test("HtmlAudioEngine defers NotSupportedError play rejections to the audio error event", async () => {
+    installMockAudio();
+    const onError = jest.fn();
+    const engine = new HtmlAudioEngine({
+      onStateChange: jest.fn(),
+      onEnded: jest.fn(),
+      onTimeUpdate: jest.fn(),
+      onError,
+    });
+    const audio = MockAudio.instances[0];
+    MockAudio.nextPlayResult = () =>
+      Promise.reject(Object.assign(new Error("bad"), { name: "NotSupportedError" }));
+
+    engine.load("https://example.com/bad.mp3", true);
+    await flushPromises();
+    expect(onError).not.toHaveBeenCalled();
+
+    audio.error = { code: 4, message: "Failed to open media" } as MediaError;
+    audio.dispatch("error");
+    expect(onError).toHaveBeenCalledTimes(1);
+    expect(onError).toHaveBeenCalledWith(
+      "decoding",
+      "Audio playback error code 4: Failed to open media",
+      4,
+    );
+    engine.destroy();
+  });
+
+  test("MediaSessionController hides seek/jump on live streams, re-syncs on live toggle, and calls seekRelative", () => {
+    const actions = {
+      play: jest.fn(),
+      pause: jest.fn(),
+      stop: jest.fn(),
+      next: jest.fn(),
+      previous: jest.fn(),
+      seekTo: jest.fn(),
+      seekRelative: jest.fn(),
+      emit: jest.fn(),
+    };
+    const handlers = new Map<string, ((d: MediaSessionActionDetails) => void) | null>();
+    const session = {
+      metadata: null as unknown,
+      playbackState: "none" as MediaSessionPlaybackState,
+      setActionHandler: jest.fn(
+        (action: string, handler: ((d: MediaSessionActionDetails) => void) | null) => {
+          handlers.set(action, handler);
+        },
+      ),
+      setPositionState: jest.fn(),
+    };
+
+    const controller = new MediaSessionController(actions, session);
+    controller.setCommands({
+      capabilities: [RemoteCommand.Seek, RemoteCommand.JumpForward, RemoteCommand.JumpBackward],
+      forwardInterval: 15,
+      backwardInterval: 5,
+    });
+    expect(handlers.get("seekto")).toBeTruthy();
+    handlers.get("seekforward")?.({} as MediaSessionActionDetails);
+    handlers.get("seekbackward")?.({} as MediaSessionActionDetails);
+    expect(actions.seekRelative).toHaveBeenNthCalledWith(1, 15);
+    expect(actions.seekRelative).toHaveBeenNthCalledWith(2, -5);
+
+    // Switching to live track disables seek/jump handlers automatically and clears position state
+    controller.updateMetadata({ id: "live", uri: "https://example.com/live.mp3", isLive: true });
+    expect(handlers.get("seekto")).toBeNull();
+    expect(handlers.get("seekforward")).toBeNull();
+    expect(handlers.get("seekbackward")).toBeNull();
+    expect(session.setPositionState).toHaveBeenCalledWith();
+    session.setPositionState.mockClear();
+    controller.updatePositionState({ duration: 120, position: 10, playbackRate: 1 });
+    expect(session.setPositionState).not.toHaveBeenCalled();
+
+    // Switching back from live -> non-live via updateMetadata re-enables seek/jump handlers
+    controller.updateMetadata({ id: "vod", uri: "https://example.com/vod.mp3", isLive: false });
+    expect(handlers.get("seekto")).toBeTruthy();
+    expect(handlers.get("seekforward")).toBeTruthy();
+    expect(handlers.get("seekbackward")).toBeTruthy();
+
+    // Clearing live track to null does NOT re-enable seek/jump handlers
+    controller.updateMetadata({ id: "live2", uri: "https://example.com/live2.mp3", isLive: true });
+    expect(handlers.get("seekto")).toBeNull();
+    controller.updateMetadata(null);
+    expect(handlers.get("seekto")).toBeNull();
+
+    // Explicit isLiveStream: false overrides track.isLive
+    controller.updateMetadata({ id: "live3", uri: "https://example.com/live3.mp3", isLive: true });
+    controller.setCommands({
+      capabilities: [RemoteCommand.Seek, RemoteCommand.JumpForward, RemoteCommand.JumpBackward],
+      forwardInterval: 15,
+      backwardInterval: 5,
+      isLiveStream: false,
+    });
+    expect(handlers.get("seekto")).toBeTruthy();
+    handlers.get("seekforward")?.({} as MediaSessionActionDetails);
+    handlers.get("seekbackward")?.({} as MediaSessionActionDetails);
+    expect(actions.emit).toHaveBeenCalledWith(INTERNAL_REMOTE_FORWARD, { interval: 15 });
+    expect(actions.emit).toHaveBeenCalledWith(INTERNAL_REMOTE_BACKWARD, { interval: 5 });
+  });
+
+  test("WebTrackPlayer covers empty stop, pending stop, pause state preservation, empty URI stop, and sequential metadata merge", () => {
+    installMockAudio();
+    const player = new WebTrackPlayer();
+    const states: PlaybackState[] = [];
+    const errors: { code: string; message: string }[] = [];
+    const metadataSets: unknown[] = [];
+
+    player.addListener(INTERNAL_STATE_CHANGED, (e) => states.push(e.state));
+    player.addListener(INTERNAL_PLAYBACK_ERROR, (e) => errors.push(e));
+    player.addListener(INTERNAL_METADATA_CHANGED, (e) => metadataSets.push(e.metadata));
+
+    // stop() on empty queue is a clean Idle no-op (no duplicate Idle transition)
+    player.stop();
+    expect(states).toEqual([]);
+
+    // stop() while track source request is pending cancels the request, keeps queue, and ignores late valid resolve
+    player.setTrackSourceListenerEnabled(true);
+    let lastReqId = "";
+    player.addListener(INTERNAL_TRACK_SOURCE_REQUESTED, (e) => {
+      lastReqId = e.requestId;
+    });
+    player.setQueue([{ id: "lazy", uri: "" }], { startPlaying: true });
+    expect(lastReqId).not.toBe("");
+    player.seekTo(30);
+    player.stop();
+    expect(states[states.length - 1]).toBe(PlaybackState.Ready);
+    player.resolveTrackSource(lastReqId, { uri: "https://example.com/late-after-stop.mp3" });
+    expect(MockAudio.instances[0].src).toBe("");
+    expect(errors).toEqual([]);
+
+    // pause() does not flip Error or Ended back to Ready
+    player.setTrackSourceListenerEnabled(false);
+    player.setQueue([
+      { id: "ok", uri: "https://example.com/ok.mp3", title: "OK", artist: "Artist" },
+    ]);
+    const audio = MockAudio.instances[0];
+    audio.error = { code: 3, message: "decode error" } as MediaError;
+    audio.dispatch("error");
+    expect(states[states.length - 1]).toBe(PlaybackState.Error);
+    const errStateCount = states.length;
+    player.pause();
+    expect(states.length).toBe(errStateCount);
+
+    audio.error = null;
+    audio.dispatch("ended");
+    expect(states[states.length - 1]).toBe(PlaybackState.Ended);
+    const endedStateCount = states.length;
+    player.pause();
+    expect(states.length).toBe(endedStateCount);
+
+    // Empty URI with no listener stops engine and clears src instead of leaving old audio playing
+    player.setQueue([
+      { id: "ok", uri: "https://example.com/ok.mp3", title: "OK", artist: "Artist" },
+      { id: "empty", uri: "" },
+    ]);
+    audio.pause.mockClear();
+    player.skipTo(1);
+    expect(audio.pause).toHaveBeenCalled();
+    expect(audio.src).toBe("");
+    expect(states[states.length - 1]).toBe(PlaybackState.Idle);
+
+    // Sequential updateMetadata calls accumulate overrides and emit merged metadata
+    player.skipTo(0);
+    player.updateMetadata({ title: "Override Title" });
+    player.updateMetadata({ artist: "Override Artist" });
+    expect(metadataSets).toEqual([
+      { title: "Override Title" },
+      { title: "Override Title", artist: "Override Artist" },
+    ]);
+    player.destroy();
+  });
+
+  test("covers HtmlAudioEngine preload blank, stale play rejection, and NaN volume/speed guards", async () => {
+    installMockAudio();
+    const onError = jest.fn();
+    const engine = new HtmlAudioEngine({
+      onStateChange: jest.fn(),
+      onEnded: jest.fn(),
+      onTimeUpdate: jest.fn(),
+      onError,
+    });
+    const primary = MockAudio.instances[0];
+
+    // Blank preload URI is a no-op
+    engine.preload("   ");
+    expect(MockAudio.instances).toHaveLength(1);
+
+    // Non-finite volume / speed are ignored
+    engine.setVolume(0.4);
+    engine.setVolume(Number.NaN);
+    expect(primary.volume).toBe(0.4);
+    engine.setPlaybackSpeed(1.5);
+    engine.setPlaybackSpeed(Number.NaN);
+    expect(primary.playbackRate).toBe(1.5);
+
+    // Stale play() rejection after load() increments loadToken is ignored
+    let rejectStale!: (err: unknown) => void;
+    MockAudio.nextPlayResult = () =>
+      new Promise<void>((_, reject) => {
+        rejectStale = reject;
+      });
+    engine.load("https://example.com/old.mp3", true);
+    MockAudio.nextPlayResult = null;
+    engine.load("https://example.com/new.mp3", false);
+    rejectStale(new Error("stale failure"));
+    await flushPromises();
+    expect(onError).not.toHaveBeenCalled();
+
+    engine.destroy();
+  });
+
+  test("covers WebTrackPlayer guard clauses, mediaSession wiring, replaceTracks pending paths, and preloading skip", () => {
+    installMockAudio();
+    const origNav = (globalThis as { navigator?: unknown }).navigator;
+    const handlers = new Map<string, ((d: MediaSessionActionDetails) => void) | null>();
+    const fakeSession = {
+      metadata: null as unknown,
+      playbackState: "none" as MediaSessionPlaybackState,
+      setActionHandler: jest.fn(
+        (action: string, handler: ((d: MediaSessionActionDetails) => void) | null) => {
+          handlers.set(action, handler);
+        },
+      ),
+      setPositionState: jest.fn(),
+    };
+    Object.defineProperty(globalThis, "navigator", {
+      value: { mediaSession: fakeSession },
+      configurable: true,
+    });
+
+    const player = new WebTrackPlayer();
+    try {
+      const activeAudio = () =>
+        MockAudio.instances.find((inst) => inst.listenerCount("playing") > 0) ??
+        MockAudio.instances[MockAudio.instances.length - 1];
+
+      // Guard clauses on empty queue & non-finite inputs
+      player.play();
+      expect(activeAudio().play).not.toHaveBeenCalled();
+      player.seekTo(Number.NaN);
+      player.setVolume(Number.NaN);
+      player.setPlaybackSpeed(Number.NaN);
+      expect(activeAudio().volume).toBe(1);
+      expect(activeAudio().playbackRate).toBe(1);
+
+      // Register all mediaSession handlers and exercise every wired action callback
+      player.setRemoteControls({
+        capabilities: [
+          RemoteCommand.PlayPause,
+          RemoteCommand.Stop,
+          RemoteCommand.Next,
+          RemoteCommand.Previous,
+          RemoteCommand.Seek,
+          RemoteCommand.JumpForward,
+          RemoteCommand.JumpBackward,
+          RemoteCommand.Favorite,
+        ],
+        forwardInterval: 10,
+        backwardInterval: 5,
+      });
+
+      player.setQueue([
+        { id: "a", uri: "https://example.com/a.mp3" },
+        { id: "b", uri: "https://example.com/b.mp3" },
+      ]);
+      activeAudio().dispatch("loadedmetadata");
+      handlers.get("play")?.({} as MediaSessionActionDetails);
+      handlers.get("pause")?.({} as MediaSessionActionDetails);
+      handlers.get("nexttrack")?.({} as MediaSessionActionDetails);
+      handlers.get("previoustrack")?.({} as MediaSessionActionDetails);
+      activeAudio().dispatch("loadedmetadata");
+      handlers.get("seekto")?.({ seekTime: 25 } as MediaSessionActionDetails);
+      handlers.get("seekforward")?.({} as MediaSessionActionDetails);
+      expect(activeAudio().currentTime).toBe(35);
+      handlers.get("seekbackward")?.({} as MediaSessionActionDetails);
+      expect(activeAudio().currentTime).toBe(30);
+      handlers.get("stop")?.({} as MediaSessionActionDetails);
+      expect(activeAudio().currentTime).toBe(0);
+
+      // play() while currentIndex is -1 selects playbackOrder[0]
+      (player as unknown as { queueOrder: { currentIndex: number } }).queueOrder.currentIndex = -1;
+      player.play();
+      expect(activeAudio().play).toHaveBeenCalled();
+
+      // play() when track expires after initial load triggers proactive refresh
+      const reqs: { requestId: string; index: number }[] = [];
+      player.addListener(INTERNAL_TRACK_SOURCE_REQUESTED, (e) => reqs.push(e));
+      player.setTrackSourceListenerEnabled(true);
+      const baseNow = 1_000_000;
+      const nowSpy = jest.spyOn(Date, "now").mockReturnValue(baseNow);
+      try {
+        player.setQueue(
+          [{ id: "later", uri: "https://example.com/later.mp3", expiresAt: baseNow + 20_000 }],
+          { startPlaying: false },
+        );
+        expect(reqs).toHaveLength(0);
+        nowSpy.mockReturnValue(baseNow + 15_000);
+        player.play();
+        expect(reqs).toHaveLength(1);
+      } finally {
+        nowSpy.mockRestore();
+      }
+
+      // replaceTracks no-op (from === to) returns early
+      const reqCount = reqs.length;
+      player.replaceTracks(0, 0, []);
+      expect(reqs).toHaveLength(reqCount);
+
+      // replaceTracks shifting index cancels pending request and reloads with preserved resumePosition
+      player.setQueue(
+        [
+          { id: "p0", uri: "https://example.com/0.mp3" },
+          { id: "p1", uri: "" },
+        ],
+        { startIndex: 1, startPlaying: false },
+      );
+      player.seekTo(12);
+      player.replaceTracks(0, 1, [
+        { id: "n0", uri: "https://example.com/n0.mp3" },
+        { id: "n1", uri: "https://example.com/n1.mp3" },
+      ]);
+      expect(reqs.length).toBeGreaterThan(reqCount);
+
+      // replaceTracks with same-length replacement strictly before currentIndex preserves pending request
+      player.setQueue(
+        [
+          { id: "k0", uri: "https://example.com/k0.mp3" },
+          { id: "k1", uri: "" },
+        ],
+        { startIndex: 1, startPlaying: false },
+      );
+      const pendingBefore = (
+        player as unknown as { trackSource: { pending: { requestId: string } | null } }
+      ).trackSource.pending?.requestId;
+      player.replaceTracks(0, 1, [{ id: "k0-new", uri: "https://example.com/k0-new.mp3" }]);
+      expect(
+        (player as unknown as { trackSource: { pending: { requestId: string } | null } })
+          .trackSource.pending?.requestId,
+      ).toBe(pendingBefore);
+
+      // reloadCurrentTrack with resumePosition > 0 seeks when track already has a URI
+      player.setQueue([{ id: "real", uri: "https://example.com/real.mp3" }], {
+        startPlaying: false,
+      });
+      (
+        player as unknown as {
+          reloadCurrentTrack: (autoplay: boolean, clearMetadata?: boolean, pos?: number) => void;
+        }
+      ).reloadCurrentTrack(false, false, 15);
+      activeAudio().dispatch("loadedmetadata");
+      expect(activeAudio().currentTime).toBe(15);
+
+      // preloadNextIfNeeded exits early when autoplay is already preloading
+      let autoReqId = "";
+      player.addListener(INTERNAL_AUTOPLAY_TRACK_REQUESTED, (e) => {
+        autoReqId = e.requestId;
+      });
+      player.setQueue([{ id: "last", uri: "https://example.com/last.mp3" }]);
+      player.setRepeatMode(RepeatMode.Autoplay);
+      player.setAutoplayTrack(autoReqId, { id: "rec", uri: "https://example.com/rec.mp3" });
+      const instancesBefore = MockAudio.instances.length;
+      (player as unknown as { preloadNextIfNeeded: () => void }).preloadNextIfNeeded();
+      expect(MockAudio.instances.length).toBe(instancesBefore);
+    } finally {
+      player.destroy();
+      Object.defineProperty(globalThis, "navigator", { value: origNav, configurable: true });
+    }
   });
 });

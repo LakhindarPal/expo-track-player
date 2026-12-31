@@ -6,12 +6,13 @@ Metadata fields displayed in system media controls and `useNowPlaying().track`.
 
 ### Properties
 
-| Property   | Type                 | Description                                                 |
-| ---------- | -------------------- | ----------------------------------------------------------- |
-| `album?`   | `string`             | -                                                           |
-| `artist?`  | `string`             | -                                                           |
-| `artwork?` | `string` \| `number` | Artwork URL or static `require(...)` image asset module ID. |
-| `title?`   | `string`             | -                                                           |
+| Property      | Type                 | Description                                                                                               |
+| ------------- | -------------------- | --------------------------------------------------------------------------------------------------------- |
+| `album?`      | `string`             | -                                                                                                         |
+| `artist?`     | `string`             | -                                                                                                         |
+| `artwork?`    | `string` \| `number` | Artwork URL or static `require(...)` image asset module ID.                                               |
+| `isFavorite?` | `boolean`            | Updates the favorite/heart state in Android/iOS system controls when `RemoteCommand.Favorite` is enabled. |
+| `title?`      | `string`             | -                                                                                                         |
 
 ---
 
@@ -64,6 +65,7 @@ Maps each public [Event](./api-controller.md#event) name to the payload type pas
 | `playback-speed-changed`   | [`PlaybackSpeedChangedEvent`](./api-interfaces.md#playbackspeedchangedevent)     |
 | `player-state-changed`     | [`PlaybackStateChangedEvent`](./api-interfaces.md#playbackstatechangedevent)     |
 | `queue-changed`            | [`QueueChangedEvent`](./api-interfaces.md#queuechangedevent)                     |
+| `remote-favorite`          | `void`                                                                           |
 | `remote-jump-backward`     | [`RemoteBackwardEvent`](./api-interfaces.md#remotebackwardevent)                 |
 | `remote-jump-forward`      | [`RemoteForwardEvent`](./api-interfaces.md#remoteforwardevent)                   |
 | `remote-next`              | `void`                                                                           |
@@ -361,20 +363,21 @@ A playable audio item in the queue.
 
 ### Properties
 
-| Property     | Type                            | Description                                                                                                                                            |
-| ------------ | ------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `album?`     | `string`                        | Album or collection name.                                                                                                                              |
-| `artist?`    | `string`                        | Artist or creator name.                                                                                                                                |
-| `artwork?`   | `string` \| `number`            | Artwork URL or static `require(...)` image asset module ID.                                                                                            |
-| `duration?`  | `number`                        | Optional known duration in seconds (used as a fallback before media metadata loads).                                                                   |
-| `expiresAt?` | `number`                        | Optional Unix timestamp in milliseconds when `uri` expires (triggers proactive refresh within 10s when a `TrackSourceRequested` listener is attached). |
-| `extras?`    | `Record`\<`string`, `unknown`\> | Arbitrary app-specific metadata preserved across queue events and snapshots.                                                                           |
-| `headers?`   | `Record`\<`string`, `string`\>  | Custom HTTP request headers scoped to this track (e.g. `Authorization`).                                                                               |
-| `id`         | `string`                        | Stable unique identifier for the track.                                                                                                                |
-| `isLive?`    | `boolean`                       | Set `true` for live streams (enables ICY metadata extraction when configured and disables seeking in system controls).                                 |
-| `mimeType?`  | `string`                        | Explicit MIME type hint (e.g. `"audio/mpeg"`, `"application/x-mpegURL"`).                                                                              |
-| `title?`     | `string`                        | Track title shown in lock-screen controls, notifications, and car integrations.                                                                        |
-| `uri`        | `string` \| `number`            | Audio URL, local file path, or static `require(...)` asset module ID. May be `""` when resolved lazily via `Event.TrackSourceRequested`.               |
+| Property      | Type                            | Description                                                                                                                                            |
+| ------------- | ------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `album?`      | `string`                        | Album or collection name.                                                                                                                              |
+| `artist?`     | `string`                        | Artist or creator name.                                                                                                                                |
+| `artwork?`    | `string` \| `number`            | Artwork URL or static `require(...)` image asset module ID.                                                                                            |
+| `duration?`   | `number`                        | Optional known duration in seconds (used as a fallback before media metadata loads).                                                                   |
+| `expiresAt?`  | `number`                        | Optional Unix timestamp in milliseconds when `uri` expires (triggers proactive refresh within 10s when a `TrackSourceRequested` listener is attached). |
+| `extras?`     | `Record`\<`string`, `unknown`\> | Arbitrary app-specific metadata preserved across queue events and snapshots.                                                                           |
+| `headers?`    | `Record`\<`string`, `string`\>  | Custom HTTP request headers scoped to this track (e.g. `Authorization`).                                                                               |
+| `id`          | `string`                        | Stable unique identifier for the track.                                                                                                                |
+| `isFavorite?` | `boolean`                       | Whether the track is marked as a favorite (drives the heart button in Android/iOS system controls when `RemoteCommand.Favorite` is enabled).           |
+| `isLive?`     | `boolean`                       | Set `true` for live streams (enables ICY metadata extraction when configured and disables seeking in system controls).                                 |
+| `mimeType?`   | `string`                        | Explicit MIME type hint (e.g. `"audio/mpeg"`, `"application/x-mpegURL"`).                                                                              |
+| `title?`      | `string`                        | Track title shown in lock-screen controls, notifications, and car integrations.                                                                        |
+| `uri`         | `string` \| `number`            | Audio URL, local file path, or static `require(...)` asset module ID. May be `""` when resolved lazily via `Event.TrackSourceRequested`.               |
 
 ---
 

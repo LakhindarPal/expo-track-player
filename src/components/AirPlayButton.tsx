@@ -1,6 +1,6 @@
 import { requireNativeView } from "expo";
 import React, { type ComponentType } from "react";
-import { Platform, ViewProps } from "react-native";
+import { Platform, type ViewProps } from "react-native";
 
 const NativeAirPlayButton: ComponentType<ViewProps> | null =
   Platform.OS === "ios" ? requireNativeView("ExpoTrackPlayer", "ExpoAirPlayButton") : null;

@@ -20,6 +20,7 @@ interface MediaSessionActions {
   next(): void;
   previous(): void;
   seekTo(position: number): void;
+  seekRelative(deltaSeconds: number): void;
   emit<K extends InternalRemoteEventName>(event: K, ...args: Parameters<InternalEventMap[K]>): void;
 }
 
@@ -67,6 +68,7 @@ export class MediaSessionController {
 
     const forwardInterval = Math.max(0.1, config?.forwardInterval ?? 10);
     const backwardInterval = Math.max(0.1, config?.backwardInterval ?? 10);
+    const isLive = config?.isLiveStream ?? Boolean(this.lastItem?.isLive);
     const capabilities = config?.capabilities || [];
 
     for (const cmd of capabilities) {
@@ -100,30 +102,48 @@ export class MediaSessionController {
           });
           break;
         case RemoteCommand.Seek:
-          this.setHandler("seekto", (details) => {
-            const position = Math.max(0, details?.seekTime ?? 0);
-            this.actions.emit(INTERNAL_REMOTE_SEEK, { position });
-            this.actions.seekTo(position);
-          });
+          if (!isLive) {
+            this.setHandler("seekto", (details) => {
+              const position = Math.max(0, details?.seekTime ?? 0);
+              this.actions.emit(INTERNAL_REMOTE_SEEK, { position });
+              this.actions.seekTo(position);
+            });
+          }
           break;
         case RemoteCommand.JumpForward:
-          this.setHandler("seekforward", (details) => {
-            const interval = details?.seekOffset ?? forwardInterval;
-            this.actions.emit(INTERNAL_REMOTE_FORWARD, { interval });
-          });
+          if (!isLive) {
+            this.setHandler("seekforward", (details) => {
+              const interval = details?.seekOffset ?? forwardInterval;
+              this.actions.emit(INTERNAL_REMOTE_FORWARD, { interval });
+              this.actions.seekRelative(interval);
+            });
+          }
           break;
         case RemoteCommand.JumpBackward:
-          this.setHandler("seekbackward", (details) => {
-            const interval = details?.seekOffset ?? backwardInterval;
-            this.actions.emit(INTERNAL_REMOTE_BACKWARD, { interval });
-          });
+          if (!isLive) {
+            this.setHandler("seekbackward", (details) => {
+              const interval = details?.seekOffset ?? backwardInterval;
+              this.actions.emit(INTERNAL_REMOTE_BACKWARD, { interval });
+              this.actions.seekRelative(-interval);
+            });
+          }
+          break;
+        case RemoteCommand.Favorite:
+          // W3C MediaSession has no standard favorite/like action; no-op on Web.
           break;
       }
     }
   }
 
   updateMetadata(item: Track | null): void {
+    const prevLive = Boolean(this.lastItem?.isLive);
     this.lastItem = item;
+    if (item != null && this.lastCommands && this.lastCommands.isLiveStream === undefined) {
+      const nextLive = Boolean(item.isLive);
+      if (prevLive !== nextLive) {
+        this.setCommands(this.lastCommands);
+      }
+    }
     if (this.session == null) {
       return;
     }
@@ -132,7 +152,8 @@ export class MediaSessionController {
       return;
     }
 
-    const artworkUrl = typeof item.artwork === "string" ? item.artwork : undefined;
+    const artworkUrl =
+      typeof item.artwork === "string" && item.artwork.trim().length > 0 ? item.artwork : undefined;
     const init: MediaMetadataInit = {
       title: item.title ?? "",
       artist: item.artist ?? "",
@@ -140,6 +161,13 @@ export class MediaSessionController {
       artwork: artworkUrl != null ? [{ src: artworkUrl }] : [],
     };
     this.session.metadata = typeof MediaMetadata !== "undefined" ? new MediaMetadata(init) : init;
+    if (item.isLive) {
+      try {
+        this.session.setPositionState?.();
+      } catch {
+        // Ignore browsers rejecting empty setPositionState
+      }
+    }
   }
 
   updatePlaybackState(state: MediaSessionPlaybackState): void {
@@ -149,7 +177,7 @@ export class MediaSessionController {
   }
 
   updatePositionState(p: { duration: number; position: number; playbackRate: number }): void {
-    if (this.session?.setPositionState == null) {
+    if (this.session?.setPositionState == null || this.lastItem?.isLive) {
       return;
     }
     if (!Number.isFinite(p.duration) || p.duration <= 0) {
@@ -185,6 +213,8 @@ export class MediaSessionController {
 
   destroy(): void {
     this.hasReasserted = false;
+    this.lastCommands = null;
+    this.lastItem = null;
     if (this.session == null) {
       return;
     }

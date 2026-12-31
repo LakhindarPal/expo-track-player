@@ -23,8 +23,8 @@ Add `expo-track-player` to `app.json` or `app.config.js`:
         "expo-track-player",
         {
           "enableBackgroundPlayback": true,
-          "enableAndroidAuto": true,
-          "enableCarPlay": true
+          "enableAndroidAuto": false,
+          "enableCarPlay": false
         }
       ]
     ]
@@ -32,11 +32,11 @@ Add `expo-track-player` to `app.json` or `app.config.js`:
 }
 ```
 
-| Option                     | Default | Effect                                                                                            |
-| -------------------------- | ------- | ------------------------------------------------------------------------------------------------- |
-| `enableBackgroundPlayback` | `true`  | Adds iOS `UIBackgroundModes: ["audio"]` and Android foreground service / `WAKE_LOCK` permissions. |
-| `enableAndroidAuto`        | `true`  | Exports `TrackPlayerService` with `MediaBrowserService` and writes `automotive_app_desc.xml`.     |
-| `enableCarPlay`            | `true`  | Adds `com.apple.developer.carplay-audio` entitlement and CarPlay scene manifest entry on iOS.     |
+| Option                     | Default | Effect                                                                                                                                                           |
+| -------------------------- | ------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `enableBackgroundPlayback` | `true`  | Adds iOS `UIBackgroundModes: ["audio"]` and Android `TrackPlayerService`, foreground service, and `WAKE_LOCK` manifest entries (owned by the config plugin).     |
+| `enableAndroidAuto`        | `false` | Exports `TrackPlayerService` with `MediaBrowserService` and writes `automotive_app_desc.xml`. Opt in when you provide a browse tree for Android Auto.            |
+| `enableCarPlay`            | `false` | Adds `com.apple.developer.carplay-audio` entitlement and `CarPlaySceneDelegate` scene manifest entry on iOS. Enable only if your app has Apple CarPlay approval. |
 
 Setting `enableBackgroundPlayback: false` also disables Android Auto (even if `enableAndroidAuto: true`), logging a build-time warning because Android Auto requires the background playback service.
 
@@ -54,15 +54,6 @@ await TrackPlayer.setup({
   updateMetadataFromIcy: false,
 });
 ```
-
-| Option                  | Default       | Behavior                                                                                    |
-| ----------------------- | ------------- | ------------------------------------------------------------------------------------------- |
-| `contentType`           | `"music"`     | `"speech"` hints voice/podcast audio focus & attributes to Android/iOS.                     |
-| `pauseOnDisconnect`     | `true`        | Pauses playback automatically when headphones or audio routes disconnect.                   |
-| `audioMixing`           | `"exclusive"` | `"exclusive"` claims focus/pauses on interruptions; `"mix"` mixes/ducks instead of pausing. |
-| `updateMetadataFromIcy` | `false`       | Merges live ICY timed metadata into Now Playing display metadata automatically.             |
-
-`TrackPlayer.addEventListener()` listeners can be registered before or after `setup()`, isolate exceptions thrown inside callbacks, and unsubscribe via `subscription.remove()`.
 
 | Option                  | Default       | Behavior                                                                                    |
 | ----------------------- | ------------- | ------------------------------------------------------------------------------------------- |

@@ -5,12 +5,11 @@ import android.content.Context
 import android.content.Intent
 import android.content.ServiceConnection
 import android.os.Binder
-import android.os.Build
 import android.os.IBinder
 import androidx.annotation.OptIn
 import androidx.media3.common.util.UnstableApi
 import expo.modules.kotlin.AppContext
-import expo.modules.trackplayer.player.LockScreenPlayable
+import expo.modules.trackplayer.player.AudioPlaylist
 import java.lang.ref.WeakReference
 
 internal enum class ServiceBindingState {
@@ -25,12 +24,12 @@ internal class AudioPlaybackServiceBinder(val service: TrackPlayerService) : Bin
 
 @OptIn(UnstableApi::class)
 internal class AudioPlaybackServiceConnection(
-    private val playableRef: WeakReference<LockScreenPlayable>,
+    private val playlistRef: WeakReference<AudioPlaylist>,
     appContext: AppContext,
+    context: Context,
 ) : ServiceConnection {
     private val appContextRef = WeakReference(appContext)
-    private val context: Context?
-        get() = appContextRef.get()?.reactContext
+    private val appCtx: Context = context.applicationContext ?: context
 
     @Volatile
     var bindingState: ServiceBindingState = ServiceBindingState.UNBOUND
@@ -42,12 +41,6 @@ internal class AudioPlaybackServiceConnection(
     private var released = false
 
     fun bindWithService() {
-        val ctx =
-            context
-                ?: run {
-                    bindingState = ServiceBindingState.FAILED
-                    return
-                }
         if (
             released ||
                 bindingState == ServiceBindingState.BINDING ||
@@ -56,20 +49,9 @@ internal class AudioPlaybackServiceConnection(
             return
         }
         bindingState = ServiceBindingState.BINDING
-        val intent = Intent(ctx, TrackPlayerService::class.java)
+        val intent = Intent(appCtx, TrackPlayerService::class.java).setAction(ACTION_LOCAL_BIND)
         try {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                ctx.startForegroundService(intent)
-            } else {
-                ctx.startService(intent)
-            }
-            val flags =
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                    Context.BIND_AUTO_CREATE or Context.BIND_INCLUDE_CAPABILITIES
-                } else {
-                    Context.BIND_AUTO_CREATE
-                }
-            if (!ctx.bindService(intent, this, flags)) {
+            if (!appCtx.bindService(intent, this, Context.BIND_AUTO_CREATE)) {
                 bindingState = ServiceBindingState.FAILED
             }
         } catch (e: Exception) {
@@ -89,42 +71,42 @@ internal class AudioPlaybackServiceConnection(
         val binder = service as? AudioPlaybackServiceBinder ?: return
         playbackServiceBinder = binder
         bindingState = ServiceBindingState.BOUND
-        binder.service.appContext = appContextRef.get()
 
-        val playable = playableRef.get()
-        if (playable != null && playable.isActiveForLockScreen) {
+        val playlist = playlistRef.get()
+        if (playlist != null && playlist.isActiveForLockScreen) {
             binder.service.setPlayableOptions(
-                playable,
-                playable.metadata,
-                playable.remoteControlConfig,
+                playlist,
+                playlist.metadata,
+                playlist.remoteControlConfig,
             )
         }
     }
 
     override fun onServiceDisconnected(name: ComponentName?) {
+        playlistRef.get()?.isActiveForLockScreen = false
         playbackServiceBinder = null
         bindingState = ServiceBindingState.UNBOUND
     }
 
-    override fun onBindingDied(name: ComponentName?) {
-        playbackServiceBinder = null
-        bindingState = ServiceBindingState.FAILED
-    }
+    override fun onBindingDied(name: ComponentName?) = handleBindingFailure()
 
-    override fun onNullBinding(name: ComponentName?) {
+    override fun onNullBinding(name: ComponentName?) = handleBindingFailure()
+
+    private fun handleBindingFailure() {
+        try {
+            appCtx.unbindService(this)
+        } catch (_: IllegalArgumentException) {}
+        playlistRef.get()?.isActiveForLockScreen = false
         playbackServiceBinder = null
         bindingState = ServiceBindingState.FAILED
     }
 
     fun unbind() {
-        val ctx = context
         if (
-            ctx != null &&
-                (bindingState == ServiceBindingState.BOUND ||
-                    bindingState == ServiceBindingState.BINDING)
+            bindingState == ServiceBindingState.BOUND || bindingState == ServiceBindingState.BINDING
         ) {
             try {
-                ctx.unbindService(this)
+                appCtx.unbindService(this)
             } catch (_: IllegalArgumentException) {}
         }
         playbackServiceBinder = null
@@ -134,5 +116,9 @@ internal class AudioPlaybackServiceConnection(
     fun release() {
         released = true
         unbind()
+    }
+
+    companion object {
+        const val ACTION_LOCAL_BIND = "expo.modules.trackplayer.action.LOCAL_BIND"
     }
 }

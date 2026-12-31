@@ -2,6 +2,10 @@ import { RepeatMode, type Track } from "../types/options";
 import { QueueOrder } from "../web/QueueOrder";
 
 const makeTracks = (...ids: string[]): Track[] => ids.map((id) => ({ id, uri: `${id}.mp3` }));
+const expectPermutation = (order: number[], length: number) => {
+  expect(order).toHaveLength(length);
+  expect([...order].sort((a, b) => a - b)).toEqual(Array.from({ length }, (_, i) => i));
+};
 
 describe("QueueOrder Edge Cases", () => {
   test("handles empty queue safely across all operations", () => {
@@ -48,7 +52,7 @@ describe("QueueOrder Edge Cases", () => {
     const q = new QueueOrder();
     q.setShuffle(true);
     q.setQueue(makeTracks("a", "b", "c"));
-    expect(q.playbackOrder).toHaveLength(3);
+    expectPermutation(q.playbackOrder, 3);
     expect(q.currentIndex).toBe(q.playbackOrder[0]);
   });
 
@@ -101,7 +105,7 @@ describe("QueueOrder Edge Cases", () => {
     expect(q.currentIndex).toBe(0);
     // "new" is at index 1, inserted right after cursor 1 (which holds index 0)
     expect(q.playbackOrder[q.playbackOrder.indexOf(q.currentIndex) + 1]).toBe(1);
-    expect(new Set(q.playbackOrder).size).toBe(4);
+    expectPermutation(q.playbackOrder, 4);
   });
 
   test("removeTracks covers before-current, mid-current, tail-current, empty range, and full clear", () => {
@@ -158,7 +162,7 @@ describe("QueueOrder Edge Cases", () => {
     q.reshuffle([1, 0]);
     q.replaceTracks(0, 1, makeTracks("m", "n", "o"));
     expect(q.tracks.map((t) => t.id)).toEqual(["m", "n", "o", "x"]);
-    expect(new Set(q.playbackOrder).size).toBe(4);
+    expectPermutation(q.playbackOrder, 4);
 
     // Empty replacement clears queue
     q.replaceTracks(0, 4, []);
@@ -197,7 +201,7 @@ describe("QueueOrder Edge Cases", () => {
     });
     expect(q.currentIndex).toBe(3);
     expect(q.currentTrack?.id).toBe("c");
-    expect(new Set(q.playbackOrder).size).toBe(4);
+    expectPermutation(q.playbackOrder, 4);
 
     // Replacing active track in linear mode reports replacedCurrent and clamps to safeFrom
     q.setShuffle(false);
@@ -231,10 +235,15 @@ describe("QueueOrder Edge Cases", () => {
     q.reshuffle([2, 0, 3, 1]); // ["c","a","d","b"]
     q.currentIndex = 1; // "b"
 
-    // Move same or out-of-bounds returns false
+    // Move same or negative/out-of-bounds fromIndex returns false; out-of-bounds toIndex clamps
     expect(q.moveTrack(1, 1)).toBe(false);
     expect(q.moveTrack(-1, 2)).toBe(false);
-    expect(q.moveTrack(0, 99)).toBe(false);
+    expect(q.moveTrack(0, 99)).toBe(true);
+    expect(q.tracks.map((t) => t.id)).toEqual(["b", "c", "d", "a"]);
+    expect(q.moveTrack(3, 0)).toBe(true);
+    expect(q.tracks.map((t) => t.id)).toEqual(["a", "b", "c", "d"]);
+    expect(q.currentTrack?.id).toBe("b");
+    expect(q.playbackOrder.map((i) => q.tracks[i].id)).toEqual(["c", "a", "d", "b"]);
 
     // Move backward (3 -> 0): "d" moves to front
     expect(q.moveTrack(3, 0)).toBe(true);
@@ -257,29 +266,65 @@ describe("QueueOrder Edge Cases", () => {
     q.setShuffle(true);
     expect(q.playbackOrder[0]).toBe(2);
     expect(q.currentTrack?.id).toBe("c");
-    expect(new Set(q.playbackOrder).size).toBe(4);
+    expectPermutation(q.playbackOrder, 4);
 
     q.setShuffle(false);
     expect(q.playbackOrder).toEqual([0, 1, 2, 3]);
     expect(q.currentIndex).toBe(2);
   });
 
-  test("reshuffle falls back cleanly on partial, duplicate, or out-of-bounds order", () => {
+  test("reshuffle falls back cleanly on partial, duplicate, negative, or out-of-bounds order", () => {
     const q = new QueueOrder();
     q.setQueue(makeTracks("a", "b", "c"));
     q.currentIndex = 1;
 
     q.reshuffle([0, 0, 1]); // duplicates
-    expect(new Set(q.playbackOrder).size).toBe(3);
+    expectPermutation(q.playbackOrder, 3);
+    expect(q.playbackOrder[0]).toBe(1);
 
     q.reshuffle([0, 1]); // partial
-    expect(q.playbackOrder).toHaveLength(3);
+    expectPermutation(q.playbackOrder, 3);
+    expect(q.playbackOrder[0]).toBe(1);
+
+    q.reshuffle([-1, -2, -3]); // negative
+    expectPermutation(q.playbackOrder, 3);
+    expect(q.playbackOrder[0]).toBe(1);
 
     q.reshuffle([0, 1, 99]); // out-of-bounds
-    expect(q.playbackOrder).toHaveLength(3);
+    expectPermutation(q.playbackOrder, 3);
+    expect(q.playbackOrder[0]).toBe(1);
 
     q.reshuffle([2, 0, 1]); // valid explicit order
     expect(q.playbackOrder).toEqual([2, 0, 1]);
+
+    // Rejects wrong-length order even if deduplicated prefix matches track count
+    q.reshuffle([0, 1, 2, 0]);
+    expectPermutation(q.playbackOrder, 3);
+    expect(q.playbackOrder[0]).toBe(1);
+
+    // setShuffle returns boolean indicating whether state actually changed
+    expect(q.setShuffle(true)).toBe(false);
+    expect(q.setShuffle(false)).toBe(true);
+    expect(q.setShuffle(false)).toBe(false);
+  });
+
+  test("clear resets queue and increments version; RepeatMode.Track advances on manual next/prev", () => {
+    const q = new QueueOrder();
+    q.setQueue(makeTracks("a", "b", "c"));
+    q.currentIndex = 1;
+    expect(q.getNextIndex(RepeatMode.Track)).toBe(2);
+    expect(q.getPreviousIndex(RepeatMode.Track)).toBe(0);
+    q.currentIndex = 2;
+    expect(q.getNextIndex(RepeatMode.Track)).toBeNull();
+    q.currentIndex = 0;
+    expect(q.getPreviousIndex(RepeatMode.Track)).toBeNull();
+
+    const vBefore = q.version;
+    q.clear();
+    expect(q.tracks).toEqual([]);
+    expect(q.playbackOrder).toEqual([]);
+    expect(q.currentIndex).toBe(-1);
+    expect(q.version).toBe(vBefore + 1);
   });
 
   test("navigation helpers respect RepeatMode.Queue vs None/Autoplay and shuffle order", () => {

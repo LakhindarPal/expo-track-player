@@ -34,20 +34,28 @@ export class TrackSourceController {
 
   private counter = 0;
   private timeout: ReturnType<typeof setTimeout> | null = null;
-  private attemptedProactiveForIndex: number | null = null;
-  private attemptedErrorForIndex: number | null = null;
+  private attemptedProactiveForKey: string | null = null;
+  private attemptedErrorForKey: string | null = null;
 
   constructor(
     private readonly callbacks: TrackSourceCallbacks,
     private readonly timeoutMs = DEFAULT_TIMEOUT_MS,
   ) {}
 
+  private trackKey(index: number, track?: Track | null): string {
+    return track?.id ? `id:${track.id}` : `idx:${index}`;
+  }
+
   needsProactiveRefresh(
     index: number,
     track: Track | null,
     nowMs = Date.now(),
   ): "missing" | "expired" | null {
-    if (!this.hasListener || !track || this.attemptedProactiveForIndex === index) {
+    if (
+      !this.hasListener ||
+      !track ||
+      this.attemptedProactiveForKey === this.trackKey(index, track)
+    ) {
       return null;
     }
     if (track.uri == null || (typeof track.uri === "string" && track.uri.trim().length === 0)) {
@@ -61,19 +69,23 @@ export class TrackSourceController {
     return null;
   }
 
-  canRetryError(index: number): boolean {
-    return this.hasListener && index >= 0 && this.attemptedErrorForIndex !== index;
+  canRetryError(index: number, track?: Track | null): boolean {
+    return (
+      this.hasListener && index >= 0 && this.attemptedErrorForKey !== this.trackKey(index, track)
+    );
   }
 
-  request(params: Omit<TrackSourceRequest, "requestId">): void {
+  request(params: Omit<TrackSourceRequest, "requestId"> & { track?: Track | null }): void {
     this.cancel();
     const requestId = `source-${++this.counter}`;
-    const req: TrackSourceRequest = { ...params, requestId };
+    const { track, ...rest } = params;
+    const req: TrackSourceRequest = { ...rest, requestId };
     this.pending = req;
+    const key = this.trackKey(params.index, track);
     if (params.reason === "error") {
-      this.attemptedErrorForIndex = params.index;
+      this.attemptedErrorForKey = key;
     } else {
-      this.attemptedProactiveForIndex = params.index;
+      this.attemptedProactiveForKey = key;
     }
     this.callbacks.onWaiting();
     this.callbacks.onRequest(req);
@@ -92,7 +104,10 @@ export class TrackSourceController {
     }
     const req = this.pending;
     this.clearPending();
-    if (!patch || (patch.uri != null && typeof patch.uri === "string" && !patch.uri.trim())) {
+    if (
+      !patch ||
+      (patch.uri !== undefined && (typeof patch.uri !== "string" || !patch.uri.trim()))
+    ) {
       this.callbacks.onFailed(req);
       return;
     }
@@ -104,8 +119,14 @@ export class TrackSourceController {
   }
 
   resetAttemptState(): void {
-    this.attemptedProactiveForIndex = null;
-    this.attemptedErrorForIndex = null;
+    this.attemptedProactiveForKey = null;
+    this.attemptedErrorForKey = null;
+  }
+
+  resetProactiveAttempt(index: number, track?: Track | null): void {
+    if (this.attemptedProactiveForKey === this.trackKey(index, track)) {
+      this.attemptedProactiveForKey = null;
+    }
   }
 
   private clearPending(): void {

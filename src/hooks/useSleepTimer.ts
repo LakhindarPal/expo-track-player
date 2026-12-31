@@ -25,11 +25,14 @@ export function useSleepTimer(): SleepTimerState | null {
     store.getSleepTimerNowSnapshot,
   );
 
+  const remainingSeconds =
+    durationEnd !== null ? Math.max(0, Math.ceil((durationEnd - now) / 1000)) : null;
+
   return useMemo<SleepTimerState | null>(() => {
-    if (durationEnd !== null) {
+    if (remainingSeconds !== null) {
       return {
         mode: "duration",
-        remainingSeconds: Math.max(0, Math.ceil((durationEnd - now) / 1000)),
+        remainingSeconds,
       };
     }
     if (remainingTracks !== null) {
@@ -39,5 +42,5 @@ export function useSleepTimer(): SleepTimerState | null {
       };
     }
     return null;
-  }, [durationEnd, remainingTracks, now]);
+  }, [remainingSeconds, remainingTracks]);
 }

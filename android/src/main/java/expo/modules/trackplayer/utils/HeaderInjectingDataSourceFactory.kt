@@ -4,12 +4,11 @@ import android.net.Uri
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DataSource
 import androidx.media3.datasource.DataSpec
-import androidx.media3.datasource.HttpDataSource
 import androidx.media3.datasource.TransferListener
 
 /**
- * Wraps an HTTP/DataSource factory and injects immutable per-source request headers scoped to a
- * single [androidx.media3.exoplayer.source.MediaSource].
+ * Wraps a DataSource factory and injects immutable per-source request headers scoped to a single
+ * [androidx.media3.exoplayer.source.MediaSource].
  *
  * Uses explicit member forwarding instead of Kotlin `by` delegation so Java interface default
  * methods like [DataSource.getResponseHeaders] are preserved (required for ICY `icy-metaint`).
@@ -21,9 +20,8 @@ internal class HeaderInjectingDataSourceFactory(
 ) : DataSource.Factory {
     private val headers: Map<String, String> = extraHeaders.toMap()
 
-    override fun createDataSource(): DataSource {
-        return HeaderInjectingDataSource(upstreamFactory.createDataSource(), headers)
-    }
+    override fun createDataSource(): DataSource =
+        HeaderInjectingDataSource(upstreamFactory.createDataSource(), headers)
 
     private class HeaderInjectingDataSource(
         private val delegate: DataSource,
@@ -39,11 +37,6 @@ internal class HeaderInjectingDataSourceFactory(
                 if (extraHeaders.isNotEmpty()) {
                     val merged = LinkedHashMap<String, String>(dataSpec.httpRequestHeaders)
                     merged.putAll(extraHeaders)
-                    if (delegate is HttpDataSource) {
-                        extraHeaders.forEach { (key, value) ->
-                            delegate.setRequestProperty(key, value)
-                        }
-                    }
                     dataSpec.buildUpon().setHttpRequestHeaders(merged).build()
                 } else {
                     dataSpec
@@ -51,9 +44,8 @@ internal class HeaderInjectingDataSourceFactory(
             return delegate.open(resolvedSpec)
         }
 
-        override fun read(buffer: ByteArray, offset: Int, length: Int): Int {
-            return delegate.read(buffer, offset, length)
-        }
+        override fun read(buffer: ByteArray, offset: Int, length: Int): Int =
+            delegate.read(buffer, offset, length)
 
         override fun getUri(): Uri? = delegate.uri
 

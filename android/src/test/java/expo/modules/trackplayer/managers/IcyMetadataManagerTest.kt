@@ -21,6 +21,7 @@ class IcyMetadataManagerTest {
         manager.onMetadataReceived(rawRecord, null)
         manager.onMetadataReceived(rawRecord, null)
         assertEquals(1, received.size)
+        assertEquals(rawRecord, received[0].first)
         assertNull(received[0].second)
 
         // Fallback signature when raw is null
@@ -29,15 +30,17 @@ class IcyMetadataManagerTest {
         manager.onMetadataReceived(fallbackRecord, null)
         manager.onMetadataReceived(fallbackRecord, null)
         assertEquals(2, received.size)
+        assertEquals(fallbackRecord, received[1].first)
 
         // reset() allows re-emitting the same signature
         manager.reset()
         manager.onMetadataReceived(fallbackRecord, null)
         assertEquals(3, received.size)
+        assertEquals(fallbackRecord, received[2].first)
     }
 
     @Test
-    fun mergesIntoCurrentMetadata_whenUpdateMetadataFromIcyEnabled() {
+    fun mergesIntoCurrentMetadata_whenUpdateMetadataFromIcyEnabled_includingNullBaseAndEmptyString() {
         var lastMerged: Metadata? = null
         val manager =
             IcyMetadataManager().apply {
@@ -51,6 +54,7 @@ class IcyMetadataManagerTest {
                 artist = "Default Artist",
                 album = "Radio",
                 artwork = "https://example.com/default.jpg",
+                isFavorite = true,
             )
         val record =
             IcyMetadataRecord(
@@ -65,5 +69,70 @@ class IcyMetadataManagerTest {
         assertEquals("Default Artist", lastMerged?.artist)
         assertEquals("Radio", lastMerged?.album)
         assertEquals("https://example.com/track.jpg", lastMerged?.artwork)
+        assertEquals(true, lastMerged?.isFavorite)
+
+        // Null currentMetadata populates directly from ICY record
+        manager.reset()
+        manager.onMetadataReceived(IcyMetadataRecord(title = "Solo", artist = "DJ"), null)
+        assertEquals("Solo", lastMerged?.title)
+        assertEquals("DJ", lastMerged?.artist)
+        assertNull(lastMerged?.album)
+    }
+
+    @Test
+    fun deduplicationFallbackChecksEveryField() {
+        val received = mutableListOf<IcyMetadataRecord>()
+        val manager =
+            IcyMetadataManager().apply {
+                setListener { record, _ -> received.add(record) }
+            }
+
+        val variants =
+            listOf(
+                IcyMetadataRecord(
+                    title = "Show",
+                    artist = "A",
+                    album = "Al",
+                    url = "u",
+                    artwork = "a.jpg",
+                ),
+                IcyMetadataRecord(
+                    title = "Show 2",
+                    artist = "A",
+                    album = "Al",
+                    url = "u",
+                    artwork = "a.jpg",
+                ),
+                IcyMetadataRecord(
+                    title = "Show 2",
+                    artist = "B",
+                    album = "Al",
+                    url = "u",
+                    artwork = "a.jpg",
+                ),
+                IcyMetadataRecord(
+                    title = "Show 2",
+                    artist = "B",
+                    album = "Al 2",
+                    url = "u",
+                    artwork = "a.jpg",
+                ),
+                IcyMetadataRecord(
+                    title = "Show 2",
+                    artist = "B",
+                    album = "Al 2",
+                    url = "u2",
+                    artwork = "a.jpg",
+                ),
+                IcyMetadataRecord(
+                    title = "Show 2",
+                    artist = "B",
+                    album = "Al 2",
+                    url = "u2",
+                    artwork = "b.jpg",
+                ),
+            )
+        variants.forEach { manager.onMetadataReceived(it, null) }
+        assertEquals(variants, received)
     }
 }

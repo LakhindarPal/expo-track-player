@@ -2,6 +2,7 @@ package expo.modules.trackplayer.managers
 
 import expo.modules.trackplayer.models.AudioSource
 import expo.modules.trackplayer.models.BrowseNodeRecord
+import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
@@ -13,7 +14,12 @@ class BrowseTreeRepositoryTest {
 
     @Before
     fun setUp() {
-        BrowseTreeRepository.setTree(emptyList())
+        BrowseTreeRepository.resetForTesting()
+    }
+
+    @After
+    fun tearDown() {
+        BrowseTreeRepository.resetForTesting()
     }
 
     @Test
@@ -87,18 +93,24 @@ class BrowseTreeRepositoryTest {
     }
 
     @Test
-    fun changeListener_notifiesOnSetTreeAndStopsAfterRemove() {
+    fun changeListener_notifiesOnSetTreeAndNonEmptyClearAndStopsAfterRemove() {
         var notifications = 0
         val listener: () -> Unit = { notifications++ }
 
         BrowseTreeRepository.addChangeListener(listener)
         BrowseTreeRepository.addChangeListener(listener) // deduplicated
-        BrowseTreeRepository.setTree(emptyList())
+        BrowseTreeRepository.setTree(listOf(BrowseNodeRecord(id = "a", title = "A")))
         assertEquals(1, notifications)
+
+        // Clearing non-empty notifies once; clearing already-empty stays silent
+        BrowseTreeRepository.clear()
+        assertEquals(2, notifications)
+        BrowseTreeRepository.clear()
+        assertEquals(2, notifications)
 
         BrowseTreeRepository.removeChangeListener(listener)
         BrowseTreeRepository.setTree(emptyList())
-        assertEquals(1, notifications)
+        assertEquals(2, notifications)
     }
 
     @Test
@@ -115,5 +127,36 @@ class BrowseTreeRepositoryTest {
         BrowseTreeRepository.setTree(emptyList())
         assertNull(BrowseTreeRepository.getNode("old"))
         assertNull(BrowseTreeRepository.findPlayableSiblings("old"))
+    }
+
+    @Test
+    fun emptyIdGuard_skipsIndexingEmptyIdAndItsChildren() {
+        val orphan =
+            BrowseNodeRecord(
+                id = "",
+                title = "No ID",
+                children =
+                    listOf(
+                        BrowseNodeRecord(
+                            id = "child-of-empty",
+                            title = "Child",
+                            track = AudioSource(id = "c", uri = "https://example.com/c.mp3"),
+                        )
+                    ),
+            )
+        BrowseTreeRepository.setTree(listOf(orphan))
+        assertNull(BrowseTreeRepository.getNode(""))
+        assertNull(BrowseTreeRepository.getNode("child-of-empty"))
+        assertNull(BrowseTreeRepository.findPlayableSiblings("child-of-empty"))
+    }
+
+    @Test
+    fun clear_removesIndexedNodes() {
+        val valid = BrowseNodeRecord(id = "v1", title = "Valid")
+        BrowseTreeRepository.setTree(listOf(valid))
+        assertNotNull(BrowseTreeRepository.getNode("v1"))
+        BrowseTreeRepository.clear()
+        assertNull(BrowseTreeRepository.getNode("v1"))
+        assertTrue(BrowseTreeRepository.getChildren(BrowseTreeRepository.ROOT_ID).isEmpty())
     }
 }

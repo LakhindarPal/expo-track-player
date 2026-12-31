@@ -1,6 +1,4 @@
 import Testing
-import AVFoundation
-import AudioToolbox
 
 @testable import ExpoTrackPlayer
 
@@ -8,13 +6,14 @@ import AudioToolbox
 
 @Suite("AudioUtils.getFileExtension")
 struct GetFileExtensionTests {
-  @Test
-  func `resolves a known audio mime type to its extension`() {
+  @Test("resolves a known audio mime type to its extension")
+  func resolvesKnownMimeType() {
     #expect(AudioUtils.getFileExtension(for: "audio/mpeg") == "mp3")
+    #expect(AudioUtils.getFileExtension(for: "  audio/mp4; charset=utf-8  ") == "m4a")
   }
 
-  @Test
-  func `falls back to dat for an unrecognized mime type`() {
+  @Test("falls back to dat for an unrecognized mime type")
+  func fallsBackToDatForUnknownMimeType() {
     #expect(AudioUtils.getFileExtension(for: "not-a-real/mime-type") == "dat")
   }
 }

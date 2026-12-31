@@ -11,6 +11,7 @@ struct AudioSource: Record {
   @Field var artwork: String? = nil
   @Field var duration: Double? = nil
   @Field var isLive: Bool? = nil
+  @Field var isFavorite: Bool? = nil
   @Field var mimeType: String? = nil
   @Field var expiresAt: Double? = nil
   @Field var extras: [String: Any]? = nil
@@ -36,6 +37,7 @@ struct AudioSource: Record {
     if let artwork { dict["artwork"] = artwork }
     if let duration { dict["duration"] = duration }
     if let isLive { dict["isLive"] = isLive }
+    if let isFavorite { dict["isFavorite"] = isFavorite }
     if let mimeType { dict["mimeType"] = mimeType }
     if let expiresAt { dict["expiresAt"] = expiresAt }
     if let extras { dict["extras"] = extras }

@@ -1,4 +1,4 @@
-import { EventEmitter } from "expo-modules-core";
+import { EventEmitter } from "expo";
 
 import type { InternalEventMap } from "../types/events";
 import type {
@@ -43,6 +43,8 @@ import { SleepTimerController } from "./SleepTimerController";
 import { TrackSourceController } from "./TrackSourceController";
 import { WebIcyMetadataExtractor } from "./utils/WebIcyMetadataExtractor";
 
+const VALID_REPEAT_MODES = new Set<string>(Object.values(RepeatMode));
+
 export class WebTrackPlayer extends EventEmitter<InternalEventMap> {
   private readonly queueOrder = new QueueOrder();
   private readonly autoplay: AutoplayController;
@@ -60,6 +62,7 @@ export class WebTrackPlayer extends EventEmitter<InternalEventMap> {
   private lastIsPlaying = false;
   private playWhenReady = false;
   private pendingAutoplayLoad = false;
+  private activeMetadata: AudioMetadata | null = null;
 
   constructor() {
     super();
@@ -88,7 +91,10 @@ export class WebTrackPlayer extends EventEmitter<InternalEventMap> {
         this.skipTo(newIndex, "autoplay", true);
       },
       onWaitingForNext: () => this.emitState(PlaybackState.Buffering),
-      onEndedWithoutTrack: () => this.emitQueueEnded(),
+      onEndedWithoutTrack: () => {
+        this.engine.pause();
+        this.emitQueueEnded();
+      },
       onTrackChanged: (track) => {
         this.emit(INTERNAL_AUTOPLAY_TRACK_CHANGED, { track });
       },
@@ -116,16 +122,22 @@ export class WebTrackPlayer extends EventEmitter<InternalEventMap> {
         if (patch.uri !== undefined && patch.expiresAt === undefined) {
           delete updated.expiresAt;
         }
+        if (typeof updated.uri !== "string" || updated.uri.trim().length === 0) {
+          this.emitErrorAndState("network", "Track source URI is missing", req.index);
+          return;
+        }
         this.queueOrder.tracks[req.index] = updated;
+        this.queueOrder.version++;
+        if (patch.uri !== undefined || patch.expiresAt !== undefined) {
+          this.trackSource.resetProactiveAttempt(req.index, updated);
+        }
         this.emitQueueChanged("replace");
         if (req.index === this.queueOrder.currentIndex) {
-          this.mediaSession.updateMetadata(updated);
+          this.mediaSession.updateMetadata(
+            this.activeMetadata ? { ...updated, ...this.activeMetadata } : updated,
+          );
           this.loadTrackAudio(updated, req.wasPlaying);
-          if (
-            typeof updated.uri === "string" &&
-            updated.uri.trim().length > 0 &&
-            req.resumePosition > 0
-          ) {
+          if (req.resumePosition > 0) {
             this.engine.seekTo(req.resumePosition);
           }
           this.preloadNextIfNeeded();
@@ -150,6 +162,7 @@ export class WebTrackPlayer extends EventEmitter<InternalEventMap> {
       next: () => this.next(),
       previous: () => this.previous(),
       seekTo: (pos) => this.seekTo(pos),
+      seekRelative: (delta) => this.seekTo(this.engine.currentTime + delta),
       emit: (evt, ...args) => this.emit(evt, ...args),
     });
 
@@ -157,14 +170,16 @@ export class WebTrackPlayer extends EventEmitter<InternalEventMap> {
       this.emit(INTERNAL_ICY_METADATA_RECEIVED, metadata);
       const current = this.queueOrder.currentTrack;
       if (this.updateMetadataFromIcy && current) {
-        const updated: AudioMetadata = {
-          title: metadata.title ?? current.title,
-          artist: metadata.artist ?? current.artist,
-          album: metadata.album ?? current.album,
-          artwork: metadata.artwork ?? current.artwork,
+        const merged: AudioMetadata = {
+          ...this.activeMetadata,
+          title: metadata.title ?? this.activeMetadata?.title ?? current.title,
+          artist: metadata.artist ?? this.activeMetadata?.artist ?? current.artist,
+          album: metadata.album ?? this.activeMetadata?.album ?? current.album,
+          artwork: metadata.artwork ?? this.activeMetadata?.artwork ?? current.artwork,
         };
-        this.mediaSession.updateMetadata({ ...current, ...updated });
-        this.emit(INTERNAL_METADATA_CHANGED, { metadata: updated });
+        this.activeMetadata = merged;
+        this.mediaSession.updateMetadata({ ...current, ...merged });
+        this.emit(INTERNAL_METADATA_CHANGED, { metadata: merged });
       }
     });
 
@@ -176,13 +191,20 @@ export class WebTrackPlayer extends EventEmitter<InternalEventMap> {
   }
 
   async setup(options: SetupOptions = {}): Promise<void> {
-    this.updateMetadataFromIcy = options.updateMetadataFromIcy ?? false;
+    this.updateMetadataFromIcy = options?.updateMetadataFromIcy ?? false;
   }
 
   play(): void {
+    if (this.queueOrder.tracks.length === 0) {
+      return;
+    }
     this.playWhenReady = true;
-    if (this.queueOrder.currentIndex < 0 && this.queueOrder.tracks.length > 0) {
+    if (this.queueOrder.currentIndex < 0) {
       this.skipTo(this.queueOrder.playbackOrder[0] ?? 0, "skipped-to", true);
+      return;
+    }
+    if (this.trackSource.pending?.index === this.queueOrder.currentIndex) {
+      this.trackSource.pending.wasPlaying = true;
       return;
     }
     if (
@@ -201,20 +223,61 @@ export class WebTrackPlayer extends EventEmitter<InternalEventMap> {
   pause(): void {
     this.playWhenReady = false;
     this.pendingAutoplayLoad = false;
+    if (this.trackSource.pending) {
+      this.trackSource.pending.wasPlaying = false;
+    }
     this.engine.pause();
+    if (!this.trackSource.pending && this.queueOrder.tracks.length > 0) {
+      this.emitIsPlaying(false);
+      if (this.lastState !== PlaybackState.Ended && this.lastState !== PlaybackState.Error) {
+        this.emitState(PlaybackState.Ready);
+      }
+      this.mediaSession.updatePlaybackState("paused");
+    }
   }
 
   stop(): void {
-    this.clearSleepTimer();
-    this.autoplay.cancel();
-    this.resetTrackSource();
-    this.queueOrder.clear();
-    this.resetToEmptyQueue();
-    this.emitQueueChanged("clear");
+    this.playWhenReady = false;
+    this.pendingAutoplayLoad = false;
+    if (this.trackSource.pending) {
+      this.resetTrackSource();
+    }
+    this.engine.pause();
+    if (this.queueOrder.tracks.length > 0) {
+      this.engine.seekTo(0);
+      this.emitIsPlaying(false);
+      this.emitState(PlaybackState.Ready);
+      this.mediaSession.updatePlaybackState("paused");
+      const duration = this.engine.duration;
+      this.emit(INTERNAL_PROGRESS_UPDATE, {
+        position: 0,
+        duration,
+        bufferedPosition: 0,
+      });
+      if (!this.queueOrder.currentTrack?.isLive) {
+        this.mediaSession.updatePositionState({
+          position: 0,
+          duration,
+          playbackRate: this.speed,
+        });
+      }
+    } else {
+      this.emitIsPlaying(false);
+      this.emitState(PlaybackState.Idle);
+      this.mediaSession.updatePlaybackState("none");
+    }
   }
 
   seekTo(seconds: number): void {
-    this.engine.seekTo(seconds);
+    if (!Number.isFinite(seconds)) {
+      return;
+    }
+    const clamped = Math.max(0, seconds);
+    if (this.trackSource.pending?.index === this.queueOrder.currentIndex) {
+      this.trackSource.pending.resumePosition = clamped;
+      return;
+    }
+    this.engine.seekTo(clamped);
   }
 
   next(): void {
@@ -238,13 +301,9 @@ export class WebTrackPlayer extends EventEmitter<InternalEventMap> {
     if (this.queueOrder.tracks.length === 0) {
       return;
     }
-    if (this.engine.currentTime > 3.0) {
-      this.seekTo(0);
-      return;
-    }
-    this.autoplay.cancel();
     const prevIdx = this.queueOrder.getPreviousIndex(this.repeatMode);
     if (prevIdx !== null) {
+      this.autoplay.cancel();
       this.skipTo(prevIdx, "skipped-previous");
     } else {
       this.seekTo(0);
@@ -262,6 +321,7 @@ export class WebTrackPlayer extends EventEmitter<InternalEventMap> {
     this.playWhenReady = shouldPlay;
     this.resetTrackSource();
     this.queueOrder.currentIndex = index;
+    this.activeMetadata = null;
     const track = this.queueOrder.tracks[index];
 
     this.emit(INTERNAL_TRACK_CHANGED, { track: index, reason });
@@ -277,6 +337,9 @@ export class WebTrackPlayer extends EventEmitter<InternalEventMap> {
   }
 
   setVolume(vol: number): void {
+    if (!Number.isFinite(vol)) {
+      return;
+    }
     const clamped = Math.max(0, Math.min(1, vol));
     if (this.volume === clamped) {
       return;
@@ -287,6 +350,9 @@ export class WebTrackPlayer extends EventEmitter<InternalEventMap> {
   }
 
   setPlaybackSpeed(speed: number): void {
+    if (!Number.isFinite(speed)) {
+      return;
+    }
     const clamped = Math.max(0.1, Math.min(2.0, speed));
     if (this.speed === clamped) {
       return;
@@ -297,25 +363,26 @@ export class WebTrackPlayer extends EventEmitter<InternalEventMap> {
   }
 
   setRepeatMode(mode: RepeatMode): void {
-    const prev = this.repeatMode;
-    this.repeatMode =
-      mode === RepeatMode.Track || mode === RepeatMode.Queue || mode === RepeatMode.Autoplay
-        ? mode
-        : RepeatMode.None;
-    if (this.repeatMode !== RepeatMode.Autoplay) {
+    const next = VALID_REPEAT_MODES.has(mode) ? mode : RepeatMode.None;
+    if (this.repeatMode === next) {
+      return;
+    }
+    this.repeatMode = next;
+    if (next !== RepeatMode.Autoplay) {
       this.autoplay.cancel();
     }
-    this.emit(INTERNAL_REPEAT_MODE_CHANGED, { repeatMode: this.repeatMode });
-    if (this.repeatMode === RepeatMode.Autoplay && prev !== RepeatMode.Autoplay) {
+    this.emit(INTERNAL_REPEAT_MODE_CHANGED, { repeatMode: next });
+    this.preloadNextIfNeeded();
+    if (next === RepeatMode.Autoplay) {
       this.evaluateAutoplay();
-    } else {
-      this.preloadNextIfNeeded();
     }
   }
 
   setShuffleMode(enabled: boolean): void {
+    if (!this.queueOrder.setShuffle(enabled)) {
+      return;
+    }
     this.autoplay.cancel();
-    this.queueOrder.setShuffle(enabled);
     this.emit(INTERNAL_SHUFFLE_MODE_CHANGED, {
       isShuffleEnabled: this.queueOrder.isShuffle,
       playbackOrder: [...this.queueOrder.playbackOrder],
@@ -333,10 +400,21 @@ export class WebTrackPlayer extends EventEmitter<InternalEventMap> {
   }
 
   addTracks(tracks: Track[]): void {
+    const wasEmpty = this.queueOrder.tracks.length === 0;
     if (!this.queueOrder.addTracks(tracks)) {
       return;
     }
-    this.afterQueueMutation("add");
+    this.autoplay.cancel();
+    this.emitQueueChanged("add");
+    if (wasEmpty && this.queueOrder.currentIndex >= 0) {
+      this.emit(INTERNAL_TRACK_CHANGED, {
+        track: this.queueOrder.currentIndex,
+        reason: "skipped-to",
+      });
+      this.reloadCurrentTrack(false);
+    }
+    this.preloadNextIfNeeded();
+    this.evaluateAutoplay();
   }
 
   insertTrack(index: number, track: Track): void {
@@ -346,7 +424,11 @@ export class WebTrackPlayer extends EventEmitter<InternalEventMap> {
   insertTracks(index: number, tracks: Track[]): void {
     const wasEmpty = this.queueOrder.tracks.length === 0;
     const previousIndex = this.queueOrder.currentIndex;
-    const insertAt = Math.max(0, Math.min(index, this.queueOrder.tracks.length));
+    const safeIndex = Number.isFinite(index) ? Math.floor(index) : 0;
+    const insertAt = Math.max(0, Math.min(safeIndex, this.queueOrder.tracks.length));
+    const pendingWasCurrent = this.trackSource.pending?.index === previousIndex;
+    const pendingWasPlaying = this.trackSource.pending?.wasPlaying ?? this.playWhenReady;
+    const pendingResumePosition = this.trackSource.pending?.resumePosition ?? 0;
     if (!this.queueOrder.insertTracks(index, tracks)) {
       return;
     }
@@ -358,11 +440,15 @@ export class WebTrackPlayer extends EventEmitter<InternalEventMap> {
         track: this.queueOrder.currentIndex,
         reason: "skipped-to",
       });
+      this.reloadCurrentTrack(false);
     } else if (
       this.queueOrder.currentIndex !== previousIndex &&
       this.queueOrder.currentIndex >= 0
     ) {
       this.emit(INTERNAL_TRACK_CHANGED, { track: this.queueOrder.currentIndex, reason: "moved" });
+      if (pendingWasCurrent && this.trackSource.pending === null) {
+        this.reloadCurrentTrack(pendingWasPlaying, false, pendingResumePosition);
+      }
     }
     this.preloadNextIfNeeded();
     this.evaluateAutoplay();
@@ -373,9 +459,12 @@ export class WebTrackPlayer extends EventEmitter<InternalEventMap> {
   }
 
   removeTracks(fromIndex: number, toIndex: number): void {
-    const wasPlaying = this.playWhenReady;
+    const wasPlaying = this.trackSource.pending?.wasPlaying ?? this.playWhenReady;
+    const pendingResumePosition = this.trackSource.pending?.resumePosition ?? 0;
     const previousIndex = this.queueOrder.currentIndex;
-    const safeFrom = Math.max(0, Math.min(fromIndex, this.queueOrder.tracks.length));
+    const pendingWasCurrent = this.trackSource.pending?.index === previousIndex;
+    const rawFrom = Number.isFinite(fromIndex) ? Math.floor(fromIndex) : 0;
+    const safeFrom = Math.max(0, Math.min(rawFrom, this.queueOrder.tracks.length));
     const { changed, removedCurrent } = this.queueOrder.removeTracks(fromIndex, toIndex);
     if (!changed) {
       return;
@@ -390,13 +479,16 @@ export class WebTrackPlayer extends EventEmitter<InternalEventMap> {
     }
     this.emitQueueChanged("remove");
     if (removedCurrent) {
-      this.reloadCurrentTrack(wasPlaying);
       this.emit(INTERNAL_TRACK_CHANGED, { track: this.queueOrder.currentIndex, reason: "removed" });
+      this.reloadCurrentTrack(wasPlaying, true);
     } else if (
       this.queueOrder.currentIndex !== previousIndex &&
       this.queueOrder.currentIndex >= 0
     ) {
       this.emit(INTERNAL_TRACK_CHANGED, { track: this.queueOrder.currentIndex, reason: "removed" });
+      if (pendingWasCurrent && this.trackSource.pending === null) {
+        this.reloadCurrentTrack(wasPlaying, false, pendingResumePosition);
+      }
     }
     this.preloadNextIfNeeded();
     this.evaluateAutoplay();
@@ -407,14 +499,28 @@ export class WebTrackPlayer extends EventEmitter<InternalEventMap> {
   }
 
   replaceTracks(fromIndex: number, toIndex: number, tracks: Track[]): void {
-    const wasPlaying = this.playWhenReady;
+    const wasPlaying = this.trackSource.pending?.wasPlaying ?? this.playWhenReady;
+    const pendingResumePosition = this.trackSource.pending?.resumePosition ?? 0;
     const previousIndex = this.queueOrder.currentIndex;
-    const safeFrom = Math.max(0, Math.min(fromIndex, this.queueOrder.tracks.length));
+    const pendingWasCurrent = this.trackSource.pending?.index === previousIndex;
+    const lenBefore = this.queueOrder.tracks.length;
+    const rawFrom = Number.isFinite(fromIndex) ? Math.floor(fromIndex) : 0;
+    const safeFrom = Math.max(0, Math.min(rawFrom, lenBefore));
+    const rawTo = Number.isFinite(toIndex) ? Math.floor(toIndex) : safeFrom;
+    const safeTo = Math.max(safeFrom, Math.min(rawTo, lenBefore));
+    const delta = tracks.length - (safeTo - safeFrom);
     const { changed, replacedCurrent } = this.queueOrder.replaceTracks(fromIndex, toIndex, tracks);
     if (!changed) {
       return;
     }
-    this.cancelTrackSourceIfFrom(safeFrom);
+    if (
+      replacedCurrent ||
+      (this.trackSource.pending &&
+        ((this.trackSource.pending.index >= safeFrom && this.trackSource.pending.index < safeTo) ||
+          (delta !== 0 && this.trackSource.pending.index >= safeFrom)))
+    ) {
+      this.resetTrackSource();
+    }
     this.autoplay.cancel();
     if (this.queueOrder.tracks.length === 0) {
       this.clearSleepTimer();
@@ -424,11 +530,11 @@ export class WebTrackPlayer extends EventEmitter<InternalEventMap> {
     }
     this.emitQueueChanged("replace");
     if (replacedCurrent) {
-      this.reloadCurrentTrack(wasPlaying);
       this.emit(INTERNAL_TRACK_CHANGED, {
         track: this.queueOrder.currentIndex,
         reason: "replaced",
       });
+      this.reloadCurrentTrack(wasPlaying, true);
     } else if (
       this.queueOrder.currentIndex !== previousIndex &&
       this.queueOrder.currentIndex >= 0
@@ -437,37 +543,65 @@ export class WebTrackPlayer extends EventEmitter<InternalEventMap> {
         track: this.queueOrder.currentIndex,
         reason: "replaced",
       });
+      if (pendingWasCurrent && this.trackSource.pending === null) {
+        this.reloadCurrentTrack(wasPlaying, false, pendingResumePosition);
+      }
     }
     this.preloadNextIfNeeded();
     this.evaluateAutoplay();
   }
 
-  private reloadCurrentTrack(autoplay: boolean): void {
+  private reloadCurrentTrack(autoplay: boolean, clearMetadata = true, resumePosition = 0): void {
     const index = this.queueOrder.currentIndex;
     const track = this.queueOrder.currentTrack;
     this.resetTrackSource();
-    this.mediaSession.updateMetadata(track);
+    if (clearMetadata) {
+      this.activeMetadata = null;
+    }
+    this.mediaSession.updateMetadata(
+      track && this.activeMetadata ? { ...track, ...this.activeMetadata } : track,
+    );
 
-    if (this.requestProactiveRefreshIfNeeded(index, track, 0, autoplay)) {
+    if (this.requestProactiveRefreshIfNeeded(index, track, resumePosition, autoplay)) {
       return;
     }
 
     this.loadTrackAudio(track, autoplay);
+    if (resumePosition > 0) {
+      this.engine.seekTo(resumePosition);
+    }
   }
 
   moveTrack(fromIndex: number, toIndex: number): void {
     const previousIndex = this.queueOrder.currentIndex;
+    const pendingWasCurrent = this.trackSource.pending?.index === previousIndex;
+    const pendingWasPlaying = this.trackSource.pending?.wasPlaying ?? this.playWhenReady;
+    const pendingResumePosition = this.trackSource.pending?.resumePosition ?? 0;
+    const clampedTo = Math.min(toIndex, Math.max(0, this.queueOrder.tracks.length - 1));
     if (!this.queueOrder.moveTrack(fromIndex, toIndex)) {
       return;
     }
-    this.cancelTrackSourceIfInRange(Math.min(fromIndex, toIndex), Math.max(fromIndex, toIndex));
+    this.cancelTrackSourceIfInRange(Math.min(fromIndex, clampedTo), Math.max(fromIndex, clampedTo));
     this.autoplay.cancel();
     this.emitQueueChanged("move");
     if (this.queueOrder.currentIndex !== previousIndex && this.queueOrder.currentIndex >= 0) {
       this.emit(INTERNAL_TRACK_CHANGED, { track: this.queueOrder.currentIndex, reason: "moved" });
+      if (pendingWasCurrent && this.trackSource.pending === null) {
+        this.reloadCurrentTrack(pendingWasPlaying, false, pendingResumePosition);
+      }
     }
     this.preloadNextIfNeeded();
     this.evaluateAutoplay();
+  }
+
+  destroy(): void {
+    this.clearSleepTimer();
+    this.autoplay.cancel();
+    this.trackSource.cancel();
+    this.icyExtractor.stop();
+    this.engine.destroy();
+    this.mediaSession.destroy();
+    this.queueOrder.clear();
   }
 
   reshuffle(order?: number[]): void {
@@ -493,6 +627,7 @@ export class WebTrackPlayer extends EventEmitter<InternalEventMap> {
     const index = this.queueOrder.currentIndex;
     const track = this.queueOrder.currentTrack;
     if (index >= 0) {
+      this.activeMetadata = null;
       this.emit(INTERNAL_TRACK_CHANGED, {
         track: index,
         reason: "skipped-to",
@@ -524,8 +659,9 @@ export class WebTrackPlayer extends EventEmitter<InternalEventMap> {
     if (!current) {
       return;
     }
-    this.mediaSession.updateMetadata({ ...current, ...metadata });
-    this.emit(INTERNAL_METADATA_CHANGED, { metadata });
+    this.activeMetadata = { ...this.activeMetadata, ...metadata };
+    this.mediaSession.updateMetadata({ ...current, ...this.activeMetadata });
+    this.emit(INTERNAL_METADATA_CHANGED, { metadata: this.activeMetadata });
   }
 
   setSleepTimer(durationSeconds: number): void {
@@ -549,9 +685,14 @@ export class WebTrackPlayer extends EventEmitter<InternalEventMap> {
   }
 
   setTrackSourceListenerEnabled(enabled: boolean): void {
-    this.trackSource.hasListener = Boolean(enabled);
-    if (!enabled) {
+    const next = Boolean(enabled);
+    this.trackSource.hasListener = next;
+    if (!next && this.trackSource.pending) {
+      this.playWhenReady = false;
+      this.pendingAutoplayLoad = false;
       this.trackSource.cancel();
+      this.emitIsPlaying(false);
+      this.emitState(this.queueOrder.tracks.length > 0 ? PlaybackState.Ready : PlaybackState.Idle);
     }
   }
 
@@ -588,9 +729,9 @@ export class WebTrackPlayer extends EventEmitter<InternalEventMap> {
     if (!refreshReason) {
       return false;
     }
-    this.engine.pause();
+    this.engine.stop();
     this.icyExtractor.stop();
-    this.trackSource.request({ index, reason: refreshReason, resumePosition, wasPlaying });
+    this.trackSource.request({ index, reason: refreshReason, resumePosition, wasPlaying, track });
     return true;
   }
 
@@ -605,6 +746,7 @@ export class WebTrackPlayer extends EventEmitter<InternalEventMap> {
       }
     } else {
       this.pendingAutoplayLoad = false;
+      this.engine.stop();
       this.icyExtractor.stop();
     }
   }
@@ -612,6 +754,7 @@ export class WebTrackPlayer extends EventEmitter<InternalEventMap> {
   private resetToEmptyQueue(): void {
     this.playWhenReady = false;
     this.pendingAutoplayLoad = false;
+    this.activeMetadata = null;
     this.engine.stop();
     this.icyExtractor.stop();
     this.mediaSession.updateMetadata(null);
@@ -640,13 +783,25 @@ export class WebTrackPlayer extends EventEmitter<InternalEventMap> {
     if (this.autoplay.state === "preloading") {
       return;
     }
+    if (this.repeatMode === RepeatMode.Track) {
+      this.engine.cancelPreload();
+      return;
+    }
     const nextIdx = this.queueOrder.getNextIndex(this.repeatMode);
     if (nextIdx === null) {
+      this.engine.cancelPreload();
       return;
     }
     const nextTrack = this.queueOrder.tracks[nextIdx];
-    if (nextTrack && typeof nextTrack.uri === "string" && !nextTrack.isLive) {
+    if (
+      nextTrack &&
+      typeof nextTrack.uri === "string" &&
+      nextTrack.uri.trim().length > 0 &&
+      !nextTrack.isLive
+    ) {
       this.engine.preload(nextTrack.uri);
+    } else {
+      this.engine.cancelPreload();
     }
   }
 
@@ -668,27 +823,22 @@ export class WebTrackPlayer extends EventEmitter<InternalEventMap> {
         this.evaluateAutoplay();
         break;
       case "paused":
-        // Ignore transient pause emitted by <audio>.load() during an intentional autoplay switch.
-        if (!this.pendingAutoplayLoad) {
+        // Ignore transient pause emitted by <audio>.load() or proactive refresh pauses.
+        if (!this.pendingAutoplayLoad && !this.trackSource.pending) {
           this.playWhenReady = false;
         }
         this.emitIsPlaying(false);
-        this.emitState(
-          this.queueOrder.tracks.length > 0 ? PlaybackState.Ready : PlaybackState.Idle,
-        );
-        this.mediaSession.updatePlaybackState("paused");
+        if (!this.trackSource.pending) {
+          this.emitState(
+            this.queueOrder.tracks.length > 0 ? PlaybackState.Ready : PlaybackState.Idle,
+          );
+          this.mediaSession.updatePlaybackState("paused");
+        }
         break;
       case "ended":
         this.playWhenReady = false;
         this.pendingAutoplayLoad = false;
         this.emitIsPlaying(false);
-        this.mediaSession.updatePlaybackState("none");
-        break;
-      case "error":
-        this.playWhenReady = false;
-        this.pendingAutoplayLoad = false;
-        this.emitIsPlaying(false);
-        this.emitState(PlaybackState.Error);
         this.mediaSession.updatePlaybackState("none");
         break;
       default:
@@ -704,14 +854,16 @@ export class WebTrackPlayer extends EventEmitter<InternalEventMap> {
   private handleEnded(): void {
     const canRepeatTrack =
       this.repeatMode === RepeatMode.Track && this.queueOrder.currentIndex >= 0;
-    const canPromoteAutoplay =
+    const canAutoplayContinue =
       this.repeatMode === RepeatMode.Autoplay &&
       this.queueOrder.isLastInPlaybackOrder() &&
-      this.autoplay.state === "preloading";
+      (this.autoplay.state === "preloading" ||
+        this.autoplay.state === "requested" ||
+        this.autoplay.state === "waiting-for-next");
     const nextIdx = this.queueOrder.getNextIndex(this.repeatMode);
-    const hasNextOrRepeat = canRepeatTrack || canPromoteAutoplay || nextIdx !== null;
+    const hasNextOrRepeat = canRepeatTrack || canAutoplayContinue || nextIdx !== null;
 
-    if (this.sleepTimer.onTrackCompleted(hasNextOrRepeat)) {
+    if (this.sleepTimer.onTrackCompleted(hasNextOrRepeat) && hasNextOrRepeat) {
       return;
     }
     if (canRepeatTrack) {
@@ -734,19 +886,25 @@ export class WebTrackPlayer extends EventEmitter<InternalEventMap> {
 
   private handleTimeUpdate(position: number, duration: number, bufferedPosition: number): void {
     this.emit(INTERNAL_PROGRESS_UPDATE, { position, duration, bufferedPosition });
-    this.mediaSession.updatePositionState({ position, duration, playbackRate: this.speed });
+    if (!this.queueOrder.currentTrack?.isLive) {
+      this.mediaSession.updatePositionState({ position, duration, playbackRate: this.speed });
+    }
   }
 
   private handleError(code: ErrorCode, message: string, mediaErrorCode?: number): void {
     const index = this.queueOrder.currentIndex;
+    const track = this.queueOrder.currentTrack;
     const isRetryable = mediaErrorCode === 2 || mediaErrorCode === 4;
-    if (isRetryable && this.trackSource.canRetryError(index)) {
+    if (isRetryable && this.trackSource.canRetryError(index, track)) {
+      this.icyExtractor.stop();
+      this.engine.pause();
       this.trackSource.request({
         index,
         reason: "error",
         resumePosition: this.engine.currentTime,
         wasPlaying: this.playWhenReady,
         error: { code, message },
+        track,
       });
       return;
     }
@@ -756,14 +914,14 @@ export class WebTrackPlayer extends EventEmitter<InternalEventMap> {
   private emitErrorAndState(code: ErrorCode, message: string, index: number): void {
     this.playWhenReady = false;
     this.pendingAutoplayLoad = false;
+    this.icyExtractor.stop();
     this.emitIsPlaying(false);
     this.emit(INTERNAL_PLAYBACK_ERROR, {
       code,
       message,
       trackIndex: index >= 0 ? index : undefined,
     });
-    this.lastState = PlaybackState.Error;
-    this.emit(INTERNAL_STATE_CHANGED, { state: PlaybackState.Error });
+    this.emitState(PlaybackState.Error);
   }
 
   private emitQueueChanged(reason: QueueChangedReason): void {
@@ -778,6 +936,7 @@ export class WebTrackPlayer extends EventEmitter<InternalEventMap> {
   private emitQueueEnded(): void {
     this.playWhenReady = false;
     this.pendingAutoplayLoad = false;
+    this.icyExtractor.stop();
     this.emitIsPlaying(false);
     this.emitState(PlaybackState.Ended);
     this.emit(INTERNAL_PLAYBACK_ENDED, { track: this.queueOrder.currentIndex });

@@ -100,9 +100,10 @@ final class AutoplayManager {
 
     pendingSource = source
     preloadedItem = item
+    activeRequestId = nil
 
     if wasWaiting {
-      promoteImmediately(player: player)
+      promoteImmediately()
       return
     }
 
@@ -135,20 +136,38 @@ final class AutoplayManager {
   }
 
   func onManualNext(player: AVQueuePlayer) -> Bool {
+    return promoteOrWait(player: player, pauseIfRequested: true)
+  }
+
+  func onStagedItemTransitioned() {
+    promote(alreadyStaged: true)
+  }
+
+  func onQueueEndedFallback(player: AVQueuePlayer) -> Bool {
+    promoteOrWait(player: player, pauseIfRequested: false)
+  }
+
+  private func promoteOrWait(player: AVQueuePlayer, pauseIfRequested: Bool) -> Bool {
+    let shouldPlay = player.timeControlStatus == .playing || player.timeControlStatus == .waitingToPlayAtSpecifiedRate
     switch state {
     case .staged:
       guard let stagedItem, player.items().contains(where: { $0 === stagedItem }) else {
         return false
       }
       player.advanceToNextItem()
-      player.play()
+      if shouldPlay || !pauseIfRequested {
+        player.play()
+      }
       return true
 
     case .preloading:
-      promoteImmediately(player: player)
+      promoteImmediately()
       return true
 
     case .requested:
+      if pauseIfRequested {
+        player.pause()
+      }
       state = .waitingForNext
       onEmitBufferingForWait()
       scheduleWaitTimeout()
@@ -157,38 +176,6 @@ final class AutoplayManager {
     case .waitingForNext:
       return true
 
-    default:
-      return false
-    }
-  }
-
-  func onStagedItemTransitioned() {
-    guard let source = pendingSource, let item = stagedItem ?? preloadedItem else { return }
-    clearWaitTimeout()
-    preloadTask?.cancel()
-    preloadTask = nil
-    pendingSource = nil
-    preloadedItem = nil
-    stagedItem = nil
-    activeRequestId = nil
-    lastRequestedKey = nil
-    state = .inactive
-    emitTrackChanged(nil)
-    onPromoteToQueue(source, item, true)
-  }
-
-  func onQueueEndedFallback(player: AVQueuePlayer) -> Bool {
-    switch state {
-    case .preloading:
-      promoteImmediately(player: player)
-      return true
-    case .staged:
-      if let stagedItem, player.items().contains(where: { $0 === stagedItem }) {
-        player.advanceToNextItem()
-        player.play()
-        return true
-      }
-      return false
     default:
       return false
     }
@@ -218,13 +205,20 @@ final class AutoplayManager {
   private func rollbackStagedItem(player: AVQueuePlayer) {
     guard let item = stagedItem else { return }
     stagedItem = nil
-    if player.currentItem !== item {
+    if player.items().contains(where: { $0 === item }) {
       player.remove(item)
     }
   }
 
-  private func promoteImmediately(player: AVQueuePlayer) {
-    guard let source = pendingSource, let item = preloadedItem else { return }
+  private func promoteImmediately() {
+    promote(alreadyStaged: false)
+  }
+
+  private func promote(alreadyStaged: Bool) {
+    guard let source = pendingSource,
+          let item = alreadyStaged ? (stagedItem ?? preloadedItem) : preloadedItem else {
+      return
+    }
     clearWaitTimeout()
     preloadTask?.cancel()
     preloadTask = nil
@@ -236,7 +230,7 @@ final class AutoplayManager {
     state = .inactive
     emitTrackChanged(nil)
 
-    onPromoteToQueue(source, item, false)
+    onPromoteToQueue(source, item, alreadyStaged)
   }
 
   private func clearPreload() {

@@ -11,11 +11,12 @@ On Web, `expo-track-player` runs on `WebTrackPlayer` backed by HTML5 `<audio>` a
 
 ## Platform Differences
 
-| Feature                                         | Behavior on Web                                                                             |
-| ----------------------------------------------- | ------------------------------------------------------------------------------------------- |
-| `setBrowseTree()`                               | No-op (Android Auto / CarPlay are native-only).                                             |
-| [`AirPlayButton`](./api-hooks.md#airplaybutton) | Renders `null`.                                                                             |
-| Autoplay cold start                             | Browsers require a user gesture before `.play()` is allowed when starting unmuted audio.    |
-| Sleep timer backgrounding                       | Uses JS timers on Web (may pause/throttle in suspended browser tabs, unlike native timers). |
-| Live ICY metadata                               | Requires CORS + `Access-Control-Expose-Headers: icy-metaint` on the stream server.          |
-| `headers` on `Track`                            | HTML5 `<audio>` cannot send custom HTTP request headers; ignored by browsers.               |
+| Feature                                         | Behavior on Web                                                                                             |
+| ----------------------------------------------- | ----------------------------------------------------------------------------------------------------------- |
+| `setBrowseTree()`                               | No-op (Android Auto / CarPlay are native-only).                                                             |
+| [`AirPlayButton`](./api-hooks.md#airplaybutton) | Renders `null`.                                                                                             |
+| `SetupOptions` native audio hints               | `contentType`, `pauseOnDisconnect`, and `audioMixing` are ignored on Web.                                   |
+| Autoplay cold start                             | Browsers require a user gesture before `.play()` is allowed when starting unmuted audio.                    |
+| Sleep timer backgrounding                       | Uses JS timers on Web (may pause/throttle in suspended browser tabs, unlike native timers).                 |
+| Live ICY metadata                               | Opens a second `fetch` stream (2× bandwidth); requires CORS + `Access-Control-Expose-Headers: icy-metaint`. |
+| `headers` on `Track`                            | HTML5 `<audio>` cannot send custom HTTP request headers; ignored by browsers.                               |

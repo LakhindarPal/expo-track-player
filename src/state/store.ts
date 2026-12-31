@@ -40,6 +40,7 @@ const createDefaultState = (): State => ({
 
 class TrackPlayerStore {
   private listeners = new Set<() => void>();
+  private progressListeners = new Set<() => void>();
   private sleepTimerTickListeners = new Set<() => void>();
   private sleepTimerTickInterval: ReturnType<typeof setInterval> | null = null;
   private sleepTimerNow = Date.now();
@@ -57,13 +58,26 @@ class TrackPlayerStore {
     };
   };
 
+  subscribeProgress = (listener: () => void): (() => void) => {
+    this.progressListeners.add(listener);
+    return () => {
+      this.progressListeners.delete(listener);
+    };
+  };
+
   subscribeSleepTimerTick = (listener: () => void): (() => void) => {
     this.sleepTimerTickListeners.add(listener);
     if (this.sleepTimerTickInterval === null) {
       this.sleepTimerNow = Date.now();
       this.sleepTimerTickInterval = setInterval(() => {
         this.sleepTimerNow = Date.now();
-        this.sleepTimerTickListeners.forEach((cb) => cb());
+        this.sleepTimerTickListeners.forEach((cb) => {
+          try {
+            cb();
+          } catch (err) {
+            console.error("[expo-track-player] Error in sleep timer tick listener:", err);
+          }
+        });
       }, 1000);
     }
     return () => {
@@ -85,6 +99,16 @@ class TrackPlayerStore {
     });
   }
 
+  private notifyProgress(): void {
+    this.progressListeners.forEach((listener) => {
+      try {
+        listener();
+      } catch (err) {
+        console.error("[expo-track-player] Error in progress listener:", err);
+      }
+    });
+  }
+
   private update<K extends keyof State>(key: K, value: State[K]): void {
     if (this.state[key] !== value) {
       this.state[key] = value;
@@ -93,6 +117,11 @@ class TrackPlayerStore {
   }
 
   reset(): void {
+    if (this.sleepTimerTickInterval !== null) {
+      clearInterval(this.sleepTimerTickInterval);
+      this.sleepTimerTickInterval = null;
+    }
+    this.sleepTimerTickListeners.clear();
     this.state = createDefaultState();
     this.cachedNowPlaying = EMPTY_NOW_PLAYING;
     this.cachedNowPlayingIndex = -1;
@@ -101,6 +130,42 @@ class TrackPlayerStore {
     this.cachedSequentialOrder = EMPTY_ORDER;
     this.sleepTimerNow = Date.now();
     this.notify();
+    this.notifyProgress();
+  }
+
+  resetForStop(): void {
+    const p = this.state.progress;
+    const progressDirty = p.position !== 0 || p.buffered !== 0 || p.duration !== 0;
+    const stateDirty =
+      this.state.playbackState !== PlaybackState.Idle ||
+      this.state.isPlaying ||
+      this.state.nowPlaying !== -1 ||
+      this.state.activeMetadata !== null ||
+      this.state.queue.length !== 0 ||
+      this.state.playbackOrder.length !== 0 ||
+      this.state.sleepTimer !== null ||
+      this.state.autoplayTrack !== null;
+    if (!stateDirty && !progressDirty) {
+      return;
+    }
+    this.state = {
+      ...this.state,
+      playbackState: PlaybackState.Idle,
+      isPlaying: false,
+      progress: progressDirty ? { position: 0, buffered: 0, duration: 0 } : p,
+      nowPlaying: -1,
+      activeMetadata: null,
+      queue: [],
+      playbackOrder: [],
+      sleepTimer: null,
+      autoplayTrack: null,
+    };
+    if (stateDirty) {
+      this.notify();
+    }
+    if (progressDirty) {
+      this.notifyProgress();
+    }
   }
 
   updatePlaybackState(state: PlaybackState): void {
@@ -123,7 +188,7 @@ class TrackPlayerStore {
       current.buffered !== validBuf
     ) {
       this.state.progress = { position: validPos, buffered: validBuf, duration: validDur };
-      this.notify();
+      this.notifyProgress();
     }
   }
 
@@ -143,10 +208,27 @@ class TrackPlayerStore {
   }
 
   updateActiveMetadata(metadata: AudioMetadata): void {
-    if (this.state.nowPlaying < 0 || !metadata || typeof metadata !== "object") {
+    if (
+      this.state.nowPlaying < 0 ||
+      !metadata ||
+      typeof metadata !== "object" ||
+      Array.isArray(metadata)
+    ) {
       return;
     }
-    this.state.activeMetadata = { ...this.state.activeMetadata, ...metadata };
+    const prev = this.state.activeMetadata;
+    const merged: AudioMetadata = { ...prev, ...metadata };
+    if (
+      prev &&
+      prev.title === merged.title &&
+      prev.artist === merged.artist &&
+      prev.album === merged.album &&
+      prev.artwork === merged.artwork &&
+      prev.isFavorite === merged.isFavorite
+    ) {
+      return;
+    }
+    this.state.activeMetadata = merged;
     this.notify();
   }
 
@@ -165,19 +247,34 @@ class TrackPlayerStore {
       nextOrder.length === 0 &&
       this.state.playbackOrder.length === 0 &&
       this.state.nowPlaying === -1 &&
-      this.state.activeMetadata === null
+      this.state.activeMetadata === null &&
+      this.state.progress.position === 0 &&
+      this.state.progress.buffered === 0 &&
+      this.state.progress.duration === 0
     ) {
       return;
     }
     this.state.queue = nextQueue;
     this.state.playbackOrder = nextOrder;
+    let progressChanged = false;
     if (nextQueue.length === 0) {
+      const p = this.state.progress;
+      progressChanged = p.position !== 0 || p.buffered !== 0 || p.duration !== 0;
       this.state.nowPlaying = -1;
       this.state.activeMetadata = null;
+      if (progressChanged) {
+        this.state.progress = { position: 0, buffered: 0, duration: 0 };
+      }
     } else if (typeof currentIndex === "number" && Number.isInteger(currentIndex)) {
+      if (this.state.nowPlaying !== nextIndex) {
+        this.state.activeMetadata = null;
+      }
       this.state.nowPlaying = nextIndex;
     }
     this.notify();
+    if (progressChanged) {
+      this.notifyProgress();
+    }
   }
 
   updatePlaybackOrder(playbackOrder: number[]): void {
@@ -263,7 +360,7 @@ class TrackPlayerStore {
   getNowPlayingViewSnapshot = (): NowPlaying => {
     const index = this.state.nowPlaying;
     const queue = this.state.queue;
-    if (index < 0 || queue.length === 0) {
+    if (index < 0 || index >= queue.length || queue.length === 0) {
       return EMPTY_NOW_PLAYING;
     }
     const currentTrack = queue[index] ?? null;

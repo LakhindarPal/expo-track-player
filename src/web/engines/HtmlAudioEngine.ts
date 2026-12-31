@@ -27,13 +27,15 @@ export function classifyMediaError(error: MediaError | null): ErrorCode {
   }
 }
 
-export function isAbortError(err: unknown): boolean {
+function hasErrorName(err: unknown, name: string): boolean {
   if (typeof DOMException !== "undefined" && err instanceof DOMException) {
-    return err.name === "AbortError";
+    return err.name === name;
   }
-  return Boolean(
-    err && typeof err === "object" && (err as { name?: string }).name === "AbortError",
-  );
+  return Boolean(err && typeof err === "object" && (err as { name?: string }).name === name);
+}
+
+export function isAbortError(err: unknown): boolean {
+  return hasErrorName(err, "AbortError");
 }
 
 export class HtmlAudioEngine {
@@ -44,6 +46,8 @@ export class HtmlAudioEngine {
   private playbackRate = 1.0;
   private pendingSeekTime: number | null = null;
   private listeners: { event: string; handler: EventListener }[] = [];
+  private loadToken = 0;
+  private isDestroyed = false;
 
   constructor(private readonly callbacks: HtmlAudioCallbacks) {
     if (typeof window !== "undefined" && typeof Audio !== "undefined") {
@@ -104,24 +108,37 @@ export class HtmlAudioEngine {
           if (!this.audio) {
             return;
           }
+          const currentTime = this.audio.currentTime;
           const buffered = this.audio.buffered;
-          const bufferedPosition =
-            buffered.length > 0 ? buffered.end(buffered.length - 1) : this.audio.currentTime;
+          let bufferedPosition = currentTime;
+          if (buffered.length > 0) {
+            let found = false;
+            for (let i = 0; i < buffered.length; i++) {
+              const start = buffered.start(i);
+              const end = buffered.end(i);
+              if (currentTime >= start && currentTime <= end) {
+                bufferedPosition = end;
+                found = true;
+                break;
+              }
+            }
+            if (!found) {
+              bufferedPosition = buffered.end(buffered.length - 1);
+            }
+          }
           this.callbacks.onTimeUpdate(
-            this.audio.currentTime,
+            currentTime,
             safeDuration(this.audio.duration),
-            Number.isFinite(bufferedPosition) ? bufferedPosition : this.audio.currentTime,
+            Number.isFinite(bufferedPosition) ? bufferedPosition : currentTime,
           );
         },
       ],
       [
         "error",
         () => {
-          const err = this.audio?.error ?? null;
-          const message = err
-            ? `Audio playback error code ${err.code}: ${err.message || "unknown"}`
-            : "Playback error";
-          this.callbacks.onError(classifyMediaError(err), message, err?.code);
+          if (this.audio) {
+            this.emitElementError(this.audio);
+          }
         },
       ],
     ];
@@ -139,16 +156,34 @@ export class HtmlAudioEngine {
     this.listeners = [];
   }
 
+  private emitElementError(el: HTMLAudioElement): void {
+    const err = el.error ?? null;
+    const message = err
+      ? `Audio playback error code ${err.code}: ${err.message || "unknown"}`
+      : "Playback error";
+    this.callbacks.onError(classifyMediaError(err), message, err?.code);
+  }
+
+  private clearElementSource(el: HTMLAudioElement): void {
+    el.pause();
+    if (typeof el.removeAttribute === "function") {
+      el.removeAttribute("src");
+    }
+    if (typeof el.load === "function") {
+      el.load();
+    }
+  }
+
   load(uri: string, autoplay = false): void {
-    if (!this.audio) {
+    if (!this.audio || this.isDestroyed) {
       return;
     }
+    this.loadToken++;
     this.pendingSeekTime = null;
 
     if (this.preloadAudio && this.preloadedUri === uri) {
       this.detachListeners(this.audio);
-      this.audio.pause();
-      this.audio.src = "";
+      this.clearElementSource(this.audio);
 
       const promoted = this.preloadAudio;
       this.preloadAudio = null;
@@ -159,6 +194,13 @@ export class HtmlAudioEngine {
 
       this.audio = promoted;
       this.attachListeners(this.audio);
+      if (promoted.error) {
+        this.emitElementError(promoted);
+        return;
+      }
+      if (promoted.readyState >= 3) {
+        this.callbacks.onStateChange("ready");
+      }
       if (autoplay) {
         this.play();
       }
@@ -175,7 +217,10 @@ export class HtmlAudioEngine {
   }
 
   preload(uri: string): void {
-    if (typeof window === "undefined" || typeof Audio === "undefined") {
+    if (typeof window === "undefined" || typeof Audio === "undefined" || this.isDestroyed) {
+      return;
+    }
+    if (!uri.trim()) {
       return;
     }
     if (this.preloadedUri === uri && this.preloadAudio) {
@@ -192,24 +237,31 @@ export class HtmlAudioEngine {
 
   cancelPreload(): void {
     if (this.preloadAudio) {
-      this.preloadAudio.pause();
-      this.preloadAudio.src = "";
+      this.clearElementSource(this.preloadAudio);
       this.preloadAudio = null;
     }
     this.preloadedUri = null;
   }
 
   play(): void {
-    if (!this.audio) {
+    if (!this.audio || this.isDestroyed) {
       return;
     }
-    const promise = this.audio.play();
+    const target = this.audio;
+    const token = this.loadToken;
+    const promise = target.play();
     if (promise !== undefined) {
       promise.catch((err: unknown) => {
-        if (!isAbortError(err)) {
-          const message = err instanceof Error ? err.message : String(err);
-          this.callbacks.onError("unknown", `Play failure: ${message}`);
+        if (this.isDestroyed || this.audio !== target || this.loadToken !== token) {
+          return;
         }
+        // Defer NotSupportedError to the <audio> element's error event so
+        // MediaError.code (e.g. 4) is preserved for TrackSourceRequested retry.
+        if (isAbortError(err) || hasErrorName(err, "NotSupportedError")) {
+          return;
+        }
+        const message = err instanceof Error ? err.message : String(err);
+        this.callbacks.onError("unknown", `Play failure: ${message}`);
       });
     }
   }
@@ -219,17 +271,23 @@ export class HtmlAudioEngine {
   }
 
   stop(): void {
+    this.cancelPreload();
+    this.pendingSeekTime = null;
+    this.loadToken++;
     if (!this.audio) {
       return;
     }
-    this.pendingSeekTime = null;
-    this.audio.pause();
-    this.audio.currentTime = 0;
+    try {
+      this.audio.currentTime = 0;
+    } catch {
+      // Ignore reset errors before metadata loads
+    }
+    this.clearElementSource(this.audio);
     this.callbacks.onStateChange("idle");
   }
 
   seekTo(seconds: number): void {
-    if (!this.audio) {
+    if (!this.audio || !Number.isFinite(seconds)) {
       return;
     }
     const target = Math.max(0, seconds);
@@ -247,6 +305,9 @@ export class HtmlAudioEngine {
   }
 
   setVolume(volume: number): void {
+    if (!Number.isFinite(volume)) {
+      return;
+    }
     this.volume = Math.max(0, Math.min(1, volume));
     if (this.audio) {
       this.audio.volume = this.volume;
@@ -254,6 +315,9 @@ export class HtmlAudioEngine {
   }
 
   setPlaybackSpeed(speed: number): void {
+    if (!Number.isFinite(speed)) {
+      return;
+    }
     this.playbackRate = Math.max(0.1, Math.min(2.0, speed));
     if (this.audio) {
       this.audio.playbackRate = this.playbackRate;
@@ -261,14 +325,15 @@ export class HtmlAudioEngine {
   }
 
   destroy(): void {
+    this.isDestroyed = true;
+    this.loadToken++;
     this.cancelPreload();
     this.pendingSeekTime = null;
     if (!this.audio) {
       return;
     }
     this.detachListeners(this.audio);
-    this.audio.pause();
-    this.audio.src = "";
+    this.clearElementSource(this.audio);
     this.audio = null;
   }
 }

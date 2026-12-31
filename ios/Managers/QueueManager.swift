@@ -1,5 +1,3 @@
-import Foundation
-
 class QueueManager {
   private(set) var actualQueue: [AudioSource] = []
   private(set) var playbackOrder: [Int] = []
@@ -95,11 +93,20 @@ class QueueManager {
 
     let current = actualQueue.indices.contains(currentTrackIndex) ? currentTrackIndex : 0
     if let order {
-      let safeOrder = order.filter { actualQueue.indices.contains($0) }
-      let uniqueOrder = safeOrder.reduce(into: [Int]()) { result, value in
-        if !result.contains(value) { result.append(value) }
+      var seen = Set<Int>()
+      var uniqueOrder: [Int] = []
+      uniqueOrder.reserveCapacity(order.count)
+      var allValid = order.count == actualQueue.count
+      if allValid {
+        for value in order {
+          guard actualQueue.indices.contains(value), seen.insert(value).inserted else {
+            allValid = false
+            break
+          }
+          uniqueOrder.append(value)
+        }
       }
-      if safeOrder.count == order.count && uniqueOrder.count == actualQueue.count {
+      if allValid {
         playbackOrder = uniqueOrder
         currentTrackIndex = current
         isShuffleEnabled = true
@@ -167,6 +174,8 @@ class QueueManager {
   func insert(sources: [AudioSource], at index: Int) {
     guard !sources.isEmpty else { return }
     let insertAt = max(0, min(index, actualQueue.count))
+    // Capture cursor before shifting playbackOrder indices.
+    let insertCursor = min((orderCursor ?? -1) + 1, playbackOrder.count)
     actualQueue.insert(contentsOf: sources, at: insertAt)
 
     for i in 0..<playbackOrder.count where playbackOrder[i] >= insertAt {
@@ -175,7 +184,6 @@ class QueueManager {
 
     let insertedIndices = Array(insertAt..<(insertAt + sources.count))
     if isShuffleEnabled {
-      let insertCursor = min((orderCursor ?? -1) + 1, playbackOrder.count)
       playbackOrder.insert(contentsOf: insertedIndices, at: insertCursor)
     } else {
       playbackOrder = Array(0..<actualQueue.count)

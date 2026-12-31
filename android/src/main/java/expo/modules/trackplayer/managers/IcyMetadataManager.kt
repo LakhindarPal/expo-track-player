@@ -2,7 +2,6 @@ package expo.modules.trackplayer.managers
 
 import expo.modules.trackplayer.models.IcyMetadataRecord
 import expo.modules.trackplayer.models.Metadata
-import expo.modules.trackplayer.utils.MetadataApplier
 
 internal class IcyMetadataManager {
     private var lastSignature: String? = null
@@ -16,7 +15,7 @@ internal class IcyMetadataManager {
     fun onMetadataReceived(record: IcyMetadataRecord, currentMetadata: Metadata?) {
         val signature =
             record.raw
-                ?: "${record.title.orEmpty()}|${record.artist.orEmpty()}|${record.album.orEmpty()}|${record.url.orEmpty()}"
+                ?: "${record.title.orEmpty()}|${record.artist.orEmpty()}|${record.album.orEmpty()}|${record.artwork.orEmpty()}|${record.url.orEmpty()}"
         if (signature == lastSignature) {
             return
         }
@@ -24,7 +23,13 @@ internal class IcyMetadataManager {
 
         val merged =
             if (updateMetadataFromIcy) {
-                MetadataApplier.merge(currentMetadata, record)
+                Metadata(
+                    title = record.title ?: currentMetadata?.title,
+                    artist = record.artist ?: currentMetadata?.artist,
+                    album = record.album ?: currentMetadata?.album,
+                    artwork = record.artwork ?: currentMetadata?.artwork,
+                    isFavorite = currentMetadata?.isFavorite,
+                )
             } else {
                 null
             }

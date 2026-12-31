@@ -1,5 +1,13 @@
 import { RepeatMode, type QueueChangedReason, type Track } from "../types/options";
 
+function clampRange(fromIndex: number, toIndex: number, length: number): [number, number] {
+  const rawFrom = Number.isFinite(fromIndex) ? Math.floor(fromIndex) : 0;
+  const rawTo = Number.isFinite(toIndex) ? Math.floor(toIndex) : 0;
+  const safeFrom = Math.max(0, Math.min(rawFrom, length));
+  const safeTo = Math.max(safeFrom, Math.min(rawTo, length));
+  return [safeFrom, safeTo];
+}
+
 /**
  * Pure queue, playback-order, and shuffle state manager.
  * Keeps `currentIndex` as a canonical index inside `tracks` at all times.
@@ -94,7 +102,8 @@ export class QueueOrder {
     if (tracks.length === 0) {
       return false;
     }
-    const insertAt = Math.max(0, Math.min(index, this.tracks.length));
+    const safeIndex = Number.isFinite(index) ? Math.floor(index) : 0;
+    const insertAt = Math.max(0, Math.min(safeIndex, this.tracks.length));
     this.tracks.splice(insertAt, 0, ...tracks);
 
     this.playbackOrder = this.playbackOrder.map((idx) =>
@@ -122,8 +131,7 @@ export class QueueOrder {
   }
 
   removeTracks(fromIndex: number, toIndex: number): { changed: boolean; removedCurrent: boolean } {
-    const safeFrom = Math.max(0, Math.min(fromIndex, this.tracks.length));
-    const safeTo = Math.max(safeFrom, Math.min(toIndex, this.tracks.length));
+    const [safeFrom, safeTo] = clampRange(fromIndex, toIndex, this.tracks.length);
     const removeCount = safeTo - safeFrom;
     if (removeCount === 0) {
       return { changed: false, removedCurrent: false };
@@ -155,8 +163,7 @@ export class QueueOrder {
     toIndex: number,
     tracks: Track[],
   ): { changed: boolean; replacedCurrent: boolean } {
-    const safeFrom = Math.max(0, Math.min(fromIndex, this.tracks.length));
-    const safeTo = Math.max(safeFrom, Math.min(toIndex, this.tracks.length));
+    const [safeFrom, safeTo] = clampRange(fromIndex, toIndex, this.tracks.length);
     const removeCount = safeTo - safeFrom;
     if (removeCount === 0 && tracks.length === 0) {
       return { changed: false, replacedCurrent: false };
@@ -208,26 +215,31 @@ export class QueueOrder {
 
   moveTrack(fromIndex: number, toIndex: number): boolean {
     if (
+      !Number.isInteger(fromIndex) ||
+      !Number.isInteger(toIndex) ||
       fromIndex < 0 ||
       fromIndex >= this.tracks.length ||
       toIndex < 0 ||
-      toIndex >= this.tracks.length ||
-      fromIndex === toIndex
+      this.tracks.length === 0
     ) {
+      return false;
+    }
+    const clampedTo = Math.min(toIndex, this.tracks.length - 1);
+    if (fromIndex === clampedTo) {
       return false;
     }
 
     const [item] = this.tracks.splice(fromIndex, 1);
-    this.tracks.splice(toIndex, 0, item);
+    this.tracks.splice(clampedTo, 0, item);
 
     const remap = (idx: number): number => {
       if (idx === fromIndex) {
-        return toIndex;
+        return clampedTo;
       }
-      if (fromIndex < toIndex && idx > fromIndex && idx <= toIndex) {
+      if (fromIndex < clampedTo && idx > fromIndex && idx <= clampedTo) {
         return idx - 1;
       }
-      if (fromIndex > toIndex && idx >= toIndex && idx < fromIndex) {
+      if (fromIndex > clampedTo && idx >= clampedTo && idx < fromIndex) {
         return idx + 1;
       }
       return idx;
@@ -243,10 +255,15 @@ export class QueueOrder {
     return true;
   }
 
-  setShuffle(enabled: boolean): void {
-    this.isShuffle = Boolean(enabled);
+  setShuffle(enabled: boolean): boolean {
+    const next = Boolean(enabled);
+    if (this.isShuffle === next) {
+      return false;
+    }
+    this.isShuffle = next;
     this.rebuildOrder();
     this.version++;
+    return true;
   }
 
   reshuffle(order?: number[]): void {
@@ -255,14 +272,24 @@ export class QueueOrder {
     }
     this.isShuffle = true;
 
-    if (Array.isArray(order)) {
-      const valid = order
-        .filter(
-          (i) => typeof i === "number" && Number.isInteger(i) && i >= 0 && i < this.tracks.length,
-        )
-        .filter((i, idx, arr) => arr.indexOf(i) === idx);
-      if (valid.length === this.tracks.length) {
-        this.playbackOrder = valid;
+    if (Array.isArray(order) && order.length === this.tracks.length) {
+      const seen = new Set<number>();
+      let valid = true;
+      for (const i of order) {
+        if (
+          typeof i !== "number" ||
+          !Number.isInteger(i) ||
+          i < 0 ||
+          i >= this.tracks.length ||
+          seen.has(i)
+        ) {
+          valid = false;
+          break;
+        }
+        seen.add(i);
+      }
+      if (valid) {
+        this.playbackOrder = [...order];
         this.version++;
         return;
       }

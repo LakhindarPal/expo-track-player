@@ -26,6 +26,8 @@ internal class AutoplayManager(
         (source: AudioSource, mediaItem: MediaItem, alreadyStaged: Boolean) -> Unit,
     private val onEmitBufferingForWait: () -> Unit,
     private val onWaitEndedWithoutTrack: () -> Unit,
+    private val onStartPromotedTrack: ((insertIndex: Int, player: ExoPlayer) -> Unit)? = null,
+    private val schedule: (delayMs: Long, action: () -> Unit) -> () -> Unit = defaultScheduler(),
 ) {
     enum class State {
         INACTIVE,
@@ -50,6 +52,7 @@ internal class AutoplayManager(
         private set
 
     private var preloadedMediaSource: MediaSource? = null
+    private var promotedMediaItem: MediaItem? = null
 
     /**
      * Index of the hidden staged autoplay item inside ExoPlayer while [state] == [State.STAGED].
@@ -58,8 +61,7 @@ internal class AutoplayManager(
     var stagedPlayerIndex: Int = C.INDEX_UNSET
         private set
 
-    private val handler = Handler(Looper.getMainLooper())
-    private var waitTimeoutRunnable: Runnable? = null
+    private var cancelWaitTimeout: (() -> Unit)? = null
     private var hasEmittedTrack = false
 
     fun bumpQueueVersion() {
@@ -155,7 +157,8 @@ internal class AutoplayManager(
             return
         }
 
-        // Preload internally without adding to ExoPlayer yet.
+        // Preload without adding to ExoPlayer yet.
+        activeRequestId = null
         state = State.PRELOADING
         emitTrackChanged(source)
         try {
@@ -167,7 +170,7 @@ internal class AutoplayManager(
             preloadedMediaSource = null
         }
 
-        if (player.playbackState == ExoPlayer.STATE_ENDED) {
+        if (player.playbackState == ExoPlayer.STATE_ENDED && player.playWhenReady) {
             promoteImmediately(player)
         }
     }
@@ -202,45 +205,17 @@ internal class AutoplayManager(
      * Handles manual `next()` when on the last track in `RepeatMode.Autoplay`. Returns `true` if
      * Autoplay handled the action.
      */
-    fun onManualNext(player: ExoPlayer): Boolean {
-        return when (state) {
-            State.STAGED -> {
-                val targetIndex = stagedPlayerIndex
-                if (targetIndex != C.INDEX_UNSET && targetIndex < player.mediaItemCount) {
-                    player.seekToDefaultPosition(targetIndex)
-                    player.play()
-                    true
-                } else {
-                    false
-                }
-            }
-
-            State.PRELOADING -> {
-                promoteImmediately(player)
-                true
-            }
-
-            State.REQUESTED -> {
-                state = State.WAITING_FOR_NEXT
-                onEmitBufferingForWait()
-                scheduleWaitTimeout()
-                true
-            }
-
-            State.WAITING_FOR_NEXT -> true
-
-            else -> false
-        }
-    }
+    fun onManualNext(player: ExoPlayer): Boolean = handleAdvance(player, pauseWhileWaiting = true)
 
     /**
      * Called when ExoPlayer transitions onto the hidden staged autoplay item (gaplessly or via
      * `next()`).
      */
-    fun onStagedItemTransitioned() {
+    fun onStagedItemTransitioned(player: ExoPlayer) {
         val source = pendingSource ?: return
         val mediaItem = pendingMediaItem ?: return
         clearWaitTimeout()
+        releasePreviouslyPromotedExcept(mediaItem, player)
         clearPreloadReferencesOnly()
         stagedPlayerIndex = C.INDEX_UNSET
         activeRequestId = null
@@ -254,27 +229,43 @@ internal class AutoplayManager(
      * Fallback when playback reaches `STATE_ENDED` before the commit window ran (e.g. unknown or
      * short duration). Returns `true` if Autoplay consumed the end event.
      */
-    fun onQueueEndedFallback(player: ExoPlayer): Boolean {
-        return when (state) {
-            State.PRELOADING -> {
-                promoteImmediately(player)
-                true
-            }
+    fun onQueueEndedFallback(player: ExoPlayer): Boolean =
+        handleAdvance(player, pauseWhileWaiting = false)
 
+    private fun handleAdvance(player: ExoPlayer, pauseWhileWaiting: Boolean): Boolean =
+        when (state) {
             State.STAGED -> {
-                val idx = stagedPlayerIndex
-                if (idx != C.INDEX_UNSET && idx < player.mediaItemCount) {
-                    player.seekToDefaultPosition(idx)
-                    player.play()
+                val targetIndex = stagedPlayerIndex
+                if (targetIndex != C.INDEX_UNSET && targetIndex < player.mediaItemCount) {
+                    player.seekToDefaultPosition(targetIndex)
+                    if (player.playWhenReady) {
+                        player.play()
+                    }
                     true
                 } else {
                     false
                 }
             }
 
+            State.PRELOADING -> {
+                promoteImmediately(player)
+                true
+            }
+
+            State.REQUESTED -> {
+                if (pauseWhileWaiting) {
+                    player.pause()
+                }
+                state = State.WAITING_FOR_NEXT
+                onEmitBufferingForWait()
+                scheduleWaitTimeout()
+                true
+            }
+
+            State.WAITING_FOR_NEXT -> true
+
             else -> false
         }
-    }
 
     fun cancel(player: ExoPlayer) {
         clearWaitTimeout()
@@ -296,18 +287,26 @@ internal class AutoplayManager(
         } catch (_: Exception) {}
     }
 
+    private fun appendItemToPlayer(
+        player: ExoPlayer,
+        insertIndex: Int,
+        item: MediaItem,
+        prepared: MediaSource?,
+    ) {
+        if (prepared != null) {
+            player.addMediaSource(insertIndex, prepared)
+        } else {
+            player.addMediaItem(insertIndex, item)
+        }
+    }
+
     private fun stageInPlayer(player: ExoPlayer) {
         val item = pendingMediaItem ?: return
         if (stagedPlayerIndex != C.INDEX_UNSET) {
             return
         }
         val insertIndex = player.mediaItemCount
-        val prepared = preloadedMediaSource
-        if (prepared != null) {
-            player.addMediaSource(insertIndex, prepared)
-        } else {
-            player.addMediaItem(insertIndex, item)
-        }
+        appendItemToPlayer(player, insertIndex, item, preloadedMediaSource)
         stagedPlayerIndex = insertIndex
         state = State.STAGED
     }
@@ -321,6 +320,9 @@ internal class AutoplayManager(
                 player.currentMediaItemIndex != idx
         ) {
             player.removeMediaItem(idx)
+            // MediaSource may already have been attached/released when removed; clear ref so a
+            // later re-stage creates a fresh source from pendingMediaItem.
+            preloadedMediaSource = null
         }
     }
 
@@ -329,6 +331,7 @@ internal class AutoplayManager(
         val mediaItem = pendingMediaItem ?: return
         val prepared = preloadedMediaSource
         clearWaitTimeout()
+        releasePreviouslyPromotedExcept(mediaItem, player)
         clearPreloadReferencesOnly()
         stagedPlayerIndex = C.INDEX_UNSET
         activeRequestId = null
@@ -337,15 +340,32 @@ internal class AutoplayManager(
         emitTrackChanged(null)
 
         val insertIndex = player.mediaItemCount
-        if (prepared != null) {
-            player.addMediaSource(insertIndex, prepared)
-        } else {
-            player.addMediaItem(insertIndex, mediaItem)
-        }
+        appendItemToPlayer(player, insertIndex, mediaItem, prepared)
         onPromoteToQueue(source, mediaItem, false)
-        player.seekToDefaultPosition(insertIndex)
-        player.prepare()
-        player.play()
+        if (onStartPromotedTrack != null) {
+            onStartPromotedTrack.invoke(insertIndex, player)
+        } else {
+            player.seekToDefaultPosition(insertIndex)
+            player.prepare()
+            player.play()
+        }
+    }
+
+    private fun releasePreviouslyPromotedExcept(current: MediaItem, player: ExoPlayer) {
+        promotedMediaItem?.let { previous ->
+            if (previous != current) {
+                val stillInQueue =
+                    (0 until player.mediaItemCount).any {
+                        player.getMediaItemAt(it).mediaId == previous.mediaId
+                    }
+                if (!stillInQueue) {
+                    try {
+                        preloadManager.remove(previous)
+                    } catch (_: Exception) {}
+                }
+            }
+        }
+        promotedMediaItem = current
     }
 
     private fun clearPreload() {
@@ -354,6 +374,12 @@ internal class AutoplayManager(
                 preloadManager.remove(item)
             } catch (_: Exception) {}
         }
+        promotedMediaItem?.let { item ->
+            try {
+                preloadManager.remove(item)
+            } catch (_: Exception) {}
+        }
+        promotedMediaItem = null
         clearPreloadReferencesOnly()
     }
 
@@ -365,20 +391,20 @@ internal class AutoplayManager(
 
     private fun scheduleWaitTimeout() {
         clearWaitTimeout()
-        val runnable = Runnable {
-            if (state == State.WAITING_FOR_NEXT) {
-                activeRequestId = null
-                state = State.INACTIVE
-                onWaitEndedWithoutTrack()
+        cancelWaitTimeout =
+            schedule(NEXT_WAIT_TIMEOUT_MS) {
+                cancelWaitTimeout = null
+                if (state == State.WAITING_FOR_NEXT) {
+                    activeRequestId = null
+                    state = State.INACTIVE
+                    onWaitEndedWithoutTrack()
+                }
             }
-        }
-        waitTimeoutRunnable = runnable
-        handler.postDelayed(runnable, NEXT_WAIT_TIMEOUT_MS)
     }
 
     private fun clearWaitTimeout() {
-        waitTimeoutRunnable?.let { handler.removeCallbacks(it) }
-        waitTimeoutRunnable = null
+        cancelWaitTimeout?.invoke()
+        cancelWaitTimeout = null
     }
 
     private fun emitTrackChanged(source: AudioSource?) {
@@ -391,6 +417,14 @@ internal class AutoplayManager(
         private const val COMMIT_WINDOW_MS = 2_000L
         private const val ROLLBACK_WINDOW_MS = 3_000L
         internal const val PRELOAD_DURATION_MS = 10_000L
-        private const val NEXT_WAIT_TIMEOUT_MS = 10_000L
+        internal const val NEXT_WAIT_TIMEOUT_MS = 10_000L
+        private val mainHandler by lazy { Handler(Looper.getMainLooper()) }
+
+        private fun defaultScheduler(): (Long, () -> Unit) -> () -> Unit = { delayMs, action ->
+            val runnable = Runnable(action)
+            mainHandler.postDelayed(runnable, delayMs)
+            val cancel: () -> Unit = { mainHandler.removeCallbacks(runnable) }
+            cancel
+        }
     }
 }

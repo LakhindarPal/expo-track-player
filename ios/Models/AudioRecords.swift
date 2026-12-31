@@ -12,6 +12,7 @@ struct Metadata: Record {
   @Field var artist: String?
   @Field var album: String?
   @Field var artwork: String?
+  @Field var isFavorite: Bool?
 
   func toEventDictionary() -> [String: Any] {
     var dict: [String: Any] = [:]
@@ -19,6 +20,7 @@ struct Metadata: Record {
     if let artist { dict["artist"] = artist }
     if let album { dict["album"] = album }
     if let artwork { dict["artwork"] = artwork }
+    if let isFavorite { dict["isFavorite"] = isFavorite }
     return dict
   }
 }
@@ -27,7 +29,7 @@ struct RemoteControlConfig: Record {
   @Field var capabilities: [RemoteCommandType]?
   @Field var forwardInterval: Double?
   @Field var backwardInterval: Double?
-  @Field var isLiveStream: Bool? = false
+  @Field var isLiveStream: Bool? = nil
 }
 
 struct SetupOptions: Record {
@@ -68,7 +70,6 @@ struct BrowseNodeRecord: Record {
   @Field var subtitle: String?
   @Field var artwork: String?
   @Field var track: AudioSource?
-  @Field var extras: [String: Any]?
   @Field var children: [BrowseNodeRecord]?
 }
 

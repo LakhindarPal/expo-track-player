@@ -2,6 +2,9 @@ import AVFoundation
 import UniformTypeIdentifiers
 
 struct AudioUtils {
+  private static let tempFileLock = NSLock()
+  private static var cachedTempFiles: [String: URL] = [:]
+
   static func createAVPlayerItem(from source: AudioSource?) -> AVPlayerItem? {
     guard let source, let url = source.resolvedURL else {
       return nil
@@ -36,6 +39,14 @@ struct AudioUtils {
   }
 
   static func handleBase64Asset(base64String: String) -> URL? {
+    tempFileLock.lock()
+    if let existing = cachedTempFiles[base64String],
+       FileManager.default.fileExists(atPath: existing.path) {
+      tempFileLock.unlock()
+      return existing
+    }
+    tempFileLock.unlock()
+
     guard let commaIndex = base64String.firstIndex(of: ",") else {
       return nil
     }
@@ -46,7 +57,7 @@ struct AudioUtils {
     }
 
     var mimeType = "audio/mpeg"
-    if header.hasPrefix("data:") {
+    if header.lowercased().hasPrefix("data:") {
       let withoutScheme = header.dropFirst("data:".count)
       if let semi = withoutScheme.firstIndex(of: ";") {
         mimeType = String(withoutScheme[..<semi])
@@ -60,15 +71,28 @@ struct AudioUtils {
     let tempURL = FileManager.default.temporaryDirectory.appendingPathComponent(fileName)
     do {
       try data.write(to: tempURL, options: .atomic)
+      tempFileLock.lock()
+      cachedTempFiles[base64String] = tempURL
+      tempFileLock.unlock()
       return tempURL
     } catch {
       return nil
+    }
+  }
+
+  static func cleanupTempFiles() {
+    tempFileLock.lock()
+    let urls = Array(cachedTempFiles.values)
+    cachedTempFiles.removeAll()
+    tempFileLock.unlock()
+    for url in urls {
+      try? FileManager.default.removeItem(at: url)
     }
   }
 }
 
 private extension URL {
   var isBase64Audio: Bool {
-    absoluteString.hasPrefix("data:audio/")
+    absoluteString.lowercased().hasPrefix("data:audio/")
   }
 }

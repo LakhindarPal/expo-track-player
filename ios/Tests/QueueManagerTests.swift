@@ -76,6 +76,9 @@ struct QueueManagerTests {
     q.insert(sources: makeSources(["mid"]), at: 1)
     #expect(q.getCurrentSource()?.id == "b")
     #expect(Set(q.playbackOrder).count == 6)
+    // "mid" (canonical index 1) must be inserted immediately after "b" (canonical index 3), not before
+    let currentCursor = q.playbackOrder.firstIndex(of: q.currentTrackIndex)!
+    #expect(q.actualQueue[q.playbackOrder[currentCursor + 1]].id == "mid")
   }
 
   @Test("remove uses exclusive [from, to) ranges across edge positions")
@@ -125,8 +128,8 @@ struct QueueManagerTests {
     #expect(q.getCurrentSource()?.id == "b")
 
     q.replace(from: 0, to: 2, with: makeSources(["x", "y", "z"]))
-    #expect(q.count == 5)
-    #expect(Set(q.playbackOrder).count == 5)
+    #expect(q.actualQueue.map { $0.id } == ["x", "y", "z", "d", "c"])
+    #expect(Set(q.playbackOrder) == Set(0..<5))
 
     q.replace(from: 0, to: 5, with: [])
     #expect(q.isEmpty)
@@ -167,16 +170,39 @@ struct QueueManagerTests {
     q.skipTo(actualIndex: 1)
 
     q.reshuffle(order: [0, 0, 1])
-    #expect(Set(q.playbackOrder).count == 3)
+    #expect(Set(q.playbackOrder) == Set([0, 1, 2]))
+    #expect(q.playbackOrder.first == 1)
 
     q.reshuffle(order: [0, 1])
-    #expect(q.playbackOrder.count == 3)
+    #expect(Set(q.playbackOrder) == Set([0, 1, 2]))
+    #expect(q.playbackOrder.first == 1)
+
+    q.reshuffle(order: [-1, -2, -3])
+    #expect(Set(q.playbackOrder) == Set([0, 1, 2]))
+    #expect(q.playbackOrder.first == 1)
 
     q.reshuffle(order: [0, 1, 99])
-    #expect(q.playbackOrder.count == 3)
+    #expect(Set(q.playbackOrder) == Set([0, 1, 2]))
+    #expect(q.playbackOrder.first == 1)
 
     q.reshuffle(order: [2, 0, 1])
     #expect(q.playbackOrder == [2, 0, 1])
+    #expect(q.currentTrackIndex == 1)
+    #expect(q.isShuffleEnabled)
+  }
+
+  @Test("add and clear manage queue bounds and reset state")
+  func addAndClear() {
+    let q = QueueManager()
+    q.add(sources: makeSources(["a", "b"]))
+    #expect(q.count == 2)
+    #expect(q.currentTrackIndex == 0)
+    #expect(q.playbackOrder == [0, 1])
+
+    q.clear()
+    #expect(q.isEmpty)
+    #expect(q.currentTrackIndex == -1)
+    #expect(q.playbackOrder.isEmpty)
   }
 
   @Test("setQueue supports explicit startIndex with clamping and shuffle pinning")

@@ -27,14 +27,44 @@ const sub = TrackPlayer.addEventListener(Event.RemoteSeek, ({ position }) => {
 });
 ```
 
-On Android, Media3's built-in `DefaultMediaNotificationProvider` and `setMediaButtonPreferences` drive phone notifications, lock-screen controls, and Android Auto from a single source of truth. On iOS, `MPRemoteCommandCenter` targets are registered once and toggled cleanly via capabilities.
+On Android, Media3's built-in `DefaultMediaNotificationProvider`, `ForwardingSimpleBasePlayer`, and `setMediaButtonPreferences` drive phone notifications, lock-screen controls, and Android Auto from a single `MediaLibrarySession` (accepting only trusted system/auto/companion/own-package callers). On iOS, `MPRemoteCommandCenter` targets are registered once and kept synced as queue state or `isLive` changes.
 
-- **`forwardInterval` / `backwardInterval`** default to `10` seconds across all platforms (minimum `0.1s` on iOS/Web); set `isLiveStream: true` to hide timeline scrubbers on live broadcasts.
-- **Native execution + JS events:** Remote transport commands execute natively and emit their matching [`Event`](/api/variables/Event) notifications (`RemotePlay`, `RemotePause`, `RemoteNext`, `RemotePrevious`, `RemoteSeek`, `RemoteForward`, `RemoteBackward`, `RemoteStop`).
+- **`forwardInterval` / `backwardInterval`** default to `10` seconds across all platforms (minimum `0.1s` on iOS/Web); when `isLiveStream` is omitted, seeking and jump controls automatically follow the active track's `isLive` flag.
+- **Strict `capabilities`:** Passing `capabilities: []` disables all remote controls (including `PlayPause`) uniformly across Android, iOS, and Web.
+- **Primary slot priority:** When both `Next`/`Previous` and `JumpForward`/`JumpBackward` are requested together, `Next`/`Previous` take the primary lock-screen/notification slots on both Android and iOS (on Android, skip ±interval moves to overflow; on iOS, skip is disabled whenever `Next`/`Previous` are requested to avoid an asymmetric last-track layout). Omit `Next`/`Previous` for podcast-style skip controls in the primary slots.
+- **Native execution + JS events:** Remote transport commands execute directly and emit their matching [`Event`](/api/variables/Event) notifications (`RemotePlay`, `RemotePause`, `RemoteNext`, `RemotePrevious`, `RemoteSeek`, `RemoteForward`, `RemoteBackward`, `RemoteStop`, `RemoteFavorite`).
+
+### Favorite / Heart Button
+
+Opt in with `RemoteCommand.Favorite` and initialize each track with `isFavorite?: boolean` (so the heart resets automatically on track switches). When the user taps the heart, listen for `Event.RemoteFavorite`, persist the toggle in your app, and update the system UI with `TrackPlayer.updateMetadata({ isFavorite })`:
+
+```ts
+TrackPlayer.setRemoteControls({
+  capabilities: [
+    RemoteCommand.PlayPause,
+    RemoteCommand.Next,
+    RemoteCommand.Previous,
+    RemoteCommand.Seek,
+    RemoteCommand.Favorite,
+  ],
+});
+
+TrackPlayer.setQueue([{ id: "1", uri: "https://example.com/1.mp3", isFavorite: true }]);
+
+const favSub = TrackPlayer.addEventListener(Event.RemoteFavorite, () => {
+  const next = !isFav;
+  saveFavorite(currentTrack.id, next);
+  TrackPlayer.updateMetadata({ isFavorite: next });
+});
+```
+
+- **Android (Media3):** Rendered in the notification/lock-screen overflow slot, Android Auto, and Wear OS using `ICON_HEART_FILLED` / `ICON_HEART_UNFILLED` and `HeartRating`.
+- **iOS (`MPRemoteCommandCenter`):** Wired to `likeCommand` (`isActive` reflects `isFavorite`). Appears on CarPlay, Apple Watch, and supported accessories (Apple generally hides `likeCommand` on the iOS Lock Screen).
+- **Web (`MediaSession`):** Clean no-op (the W3C `MediaSessionAction` spec has no favorite/like action).
 
 ### Overriding Active Metadata
 
-Use `TrackPlayer.updateMetadata({ title, artist, album, artwork })` to update system controls and `useNowPlaying().track` without mutating the underlying queue entry. Numeric `require(...)` artwork assets are resolved automatically.
+Use `TrackPlayer.updateMetadata({ title, artist, album, artwork, isFavorite })` to update system controls and `useNowPlaying().track` without mutating the underlying queue entry. Numeric `require(...)` artwork assets are resolved automatically.
 
 ## Android Auto & CarPlay Browse Trees
 

@@ -17,6 +17,7 @@ class SleepTimerManagerTest {
         val states = mutableListOf<SleepTimerState?>()
         val triggered = mutableListOf<SleepTimerMode>()
         var scheduledAction: (() -> Unit)? = null
+        var lastDelayMs: Long? = null
         var cancelledCount = 0
 
         val manager =
@@ -26,18 +27,21 @@ class SleepTimerManagerTest {
                 onStateChanged = { states.add(it) },
                 onTriggered = { triggered.add(it) },
                 clock = { nowMs },
-                schedule = { _, action ->
+                schedule = { delayMs, action ->
+                    lastDelayMs = delayMs
                     scheduledAction = action
                     { cancelledCount++ }
                 },
             )
 
         manager.startDuration(10.0)
+        assertEquals(10_000L, lastDelayMs)
         assertEquals(SleepTimerState.Duration(11_000.0), states.last())
 
         // Replacing duration cancels previous scheduled runnable
         nowMs = 2_000L
         manager.startDuration(5.0)
+        assertEquals(5_000L, lastDelayMs)
         assertEquals(1, cancelledCount)
         assertEquals(SleepTimerState.Duration(7_000.0), states.last())
 
@@ -87,11 +91,12 @@ class SleepTimerManagerTest {
         var paused = 0
         val states = mutableListOf<SleepTimerState?>()
         val triggered = mutableListOf<SleepTimerMode>()
+        val pauseAtEnd = mutableListOf<Boolean>()
 
         val manager =
             SleepTimerManager(
                 onPause = { paused++ },
-                onPauseAtEndChanged = {},
+                onPauseAtEndChanged = { pauseAtEnd.add(it) },
                 onStateChanged = { states.add(it) },
                 onTriggered = { triggered.add(it) },
             )
@@ -99,11 +104,13 @@ class SleepTimerManagerTest {
         manager.startTracks(3)
         assertFalse(manager.onTrackCompleted(hasNextOrRepeat = false))
         assertNull(states.last())
+        assertFalse(manager.shouldPauseAtEnd)
         assertTrue(triggered.isEmpty())
         assertEquals(0, paused)
 
         manager.startTracks(1)
         assertTrue(manager.onTrackCompleted(hasNextOrRepeat = false))
+        assertFalse(manager.shouldPauseAtEnd)
         assertEquals(listOf(SleepTimerMode.TRACKS), triggered)
         assertEquals(1, paused)
     }
@@ -112,6 +119,7 @@ class SleepTimerManagerTest {
     fun invalidInputsAndClear_resetCleanlyWithoutTriggering() {
         val states = mutableListOf<SleepTimerState?>()
         val triggered = mutableListOf<SleepTimerMode>()
+        var cancelledCount = 0
 
         val manager =
             SleepTimerManager(
@@ -119,16 +127,27 @@ class SleepTimerManagerTest {
                 onPauseAtEndChanged = {},
                 onStateChanged = { states.add(it) },
                 onTriggered = { triggered.add(it) },
-                schedule = { _, _ -> {} },
+                schedule = { _, _ -> { cancelledCount++ } },
             )
 
-        manager.startTracks(1)
-        manager.startDuration(0.0)
-        assertNull(states.last())
-        assertTrue(triggered.isEmpty())
+        for (bad in
+            listOf(0.0, -5.0, Double.NaN, Double.POSITIVE_INFINITY, Double.NEGATIVE_INFINITY)) {
+            manager.startDuration(5.0)
+            val beforeCancel = cancelledCount
+            manager.startDuration(bad)
+            assertEquals(beforeCancel + 1, cancelledCount)
+            assertNull(states.last())
+            assertTrue(triggered.isEmpty())
+        }
 
         manager.startTracks(1)
         manager.startTracks(0)
+        assertFalse(manager.shouldPauseAtEnd)
+        assertNull(states.last())
+
+        manager.startTracks(1)
+        manager.startTracks(-2)
+        assertFalse(manager.shouldPauseAtEnd)
         assertNull(states.last())
 
         val countBefore = states.size
@@ -160,5 +179,30 @@ class SleepTimerManagerTest {
         manager.clear()
         assertFalse(manager.shouldPauseAtEnd)
         assertEquals(listOf(true, false, true, false), pauseAtEndHistory)
+    }
+
+    @Test
+    fun hugeDuration_doesNotOverflowEndTimestamp() {
+        val states = mutableListOf<SleepTimerState?>()
+        var capturedDelayMs: Long? = null
+        val manager =
+            SleepTimerManager(
+                onPause = {},
+                onPauseAtEndChanged = {},
+                onStateChanged = { states.add(it) },
+                onTriggered = {},
+                clock = { 1_000L },
+                schedule = { delayMs, _ ->
+                    capturedDelayMs = delayMs
+                    {}
+                },
+            )
+
+        val oneYearMs = 365L * 24L * 60L * 60L * 1000L
+        manager.startDuration(Double.MAX_VALUE)
+        val state = states.last() as SleepTimerState.Duration
+        assertTrue(state.endTimestamp.isFinite())
+        assertEquals((1_000L + oneYearMs).toDouble(), state.endTimestamp, 0.0)
+        assertEquals(oneYearMs, capturedDelayMs)
     }
 }

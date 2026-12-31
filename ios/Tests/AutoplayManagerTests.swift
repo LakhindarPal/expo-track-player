@@ -81,7 +81,7 @@ struct AutoplayManagerTests {
     )
     #expect(requestIds.count == 1)
 
-    // Duplicate track id at a different currentIndex triggers a fresh request
+    // Duplicate track id at a different currentIndex triggers a fresh request and invalidates the old one
     manager.onTrackOrOrderChanged(
       player: player,
       currentIndex: 2,
@@ -91,6 +91,10 @@ struct AutoplayManagerTests {
     )
     #expect(requestIds.count == 2)
 
+    manager.setAutoplayTrack(requestId: requestIds[0], source: makeTrack("superseded"), player: player)
+    #expect(manager.state == .requested)
+    #expect(manager.pendingSource == nil)
+
     manager.setAutoplayTrack(requestId: "stale-id", source: makeTrack("bad"), player: player)
     #expect(manager.state == .requested)
     #expect(manager.pendingSource == nil)
@@ -98,6 +102,17 @@ struct AutoplayManagerTests {
     manager.setAutoplayTrack(requestId: requestIds[1], source: makeTrack("rec"), player: player)
     #expect(manager.state == .preloading)
     #expect(manager.pendingSource?.id == "rec")
+
+    // Bumping queue version re-requests cleanly
+    manager.bumpQueueVersion()
+    manager.onTrackOrOrderChanged(
+      player: player,
+      currentIndex: 2,
+      currentTrack: current,
+      isLastInPlaybackOrder: true,
+      loopMode: .autoplay
+    )
+    #expect(requestIds.count == 3)
 
     manager.cancel(player: player)
     #expect(manager.state == .inactive)
@@ -287,19 +302,40 @@ struct AutoplayManagerTests {
     #expect(emittedTracks == ["rec1", nil, "rec2", nil])
   }
 
-  @Test("staged manual next advances to next item and plays")
+  @Test("staged manual next advances to next item, respects paused state, and supports rollback/cancel")
   func stagedManualNextAdvancesAndPlays() {
     final class SpyQueuePlayer: AVQueuePlayer {
       var queuedItems: [AVPlayerItem] = []
+      var insertedAfter: [AVPlayerItem?] = []
+      var removedItems: [AVPlayerItem] = []
       var advanceCount = 0
       var playCount = 0
+      var mockTimeControlStatus: AVPlayer.TimeControlStatus = .playing
 
+      override var currentItem: AVPlayerItem? { queuedItems.first }
       override func items() -> [AVPlayerItem] { queuedItems }
-      override func canInsert(_ item: AVPlayerItem, after afterItem: AVPlayerItem?) -> Bool { true }
-      override func insert(_ item: AVPlayerItem, after afterItem: AVPlayerItem?) {
-        queuedItems.append(item)
+      override func canInsert(_ item: AVPlayerItem, after afterItem: AVPlayerItem?) -> Bool {
+        afterItem == nil || queuedItems.contains(afterItem!)
       }
-      override func advanceToNextItem() { advanceCount += 1 }
+      override func insert(_ item: AVPlayerItem, after afterItem: AVPlayerItem?) {
+        insertedAfter.append(afterItem)
+        if let afterItem, let idx = queuedItems.firstIndex(of: afterItem) {
+          queuedItems.insert(item, at: idx + 1)
+        } else {
+          queuedItems.append(item)
+        }
+      }
+      override func remove(_ item: AVPlayerItem) {
+        removedItems.append(item)
+        queuedItems.removeAll { $0 === item }
+      }
+      override var timeControlStatus: AVPlayer.TimeControlStatus { mockTimeControlStatus }
+      override func advanceToNextItem() {
+        advanceCount += 1
+        if !queuedItems.isEmpty {
+          queuedItems.removeFirst()
+        }
+      }
       override func play() { playCount += 1 }
     }
 
@@ -326,9 +362,25 @@ struct AutoplayManagerTests {
     manager.setAutoplayTrack(requestId: lastRequestId, source: makeTrack("rec-staged"), player: player)
     manager.onProgress(currentTime: 9.0, duration: 10.0, isPlaying: true, player: player)
     #expect(manager.state == .staged)
+    #expect(player.queuedItems.count == 1)
 
+    // Seeking back outside rollback window unstages while keeping preload warm
+    manager.onProgress(currentTime: 5.0, duration: 10.0, isPlaying: true, player: player)
+    #expect(manager.state == .preloading)
+    #expect(player.removedItems.count == 1)
+
+    // Re-stage and advance while paused -> advances without calling play()
+    manager.onProgress(currentTime: 9.0, duration: 10.0, isPlaying: true, player: player)
+    #expect(manager.state == .staged)
+    player.mockTimeControlStatus = .paused
     #expect(manager.onManualNext(player: player))
     #expect(player.advanceCount == 1)
-    #expect(player.playCount == 1)
+    #expect(player.playCount == 0)
+
+    // Cancel while staged removes item and resets state
+    manager.onProgress(currentTime: 9.0, duration: 10.0, isPlaying: true, player: player)
+    manager.cancel(player: player)
+    #expect(manager.state == .inactive)
+    #expect(manager.pendingSource == nil)
   }
 }

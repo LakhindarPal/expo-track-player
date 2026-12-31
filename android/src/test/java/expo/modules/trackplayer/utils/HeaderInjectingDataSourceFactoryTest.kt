@@ -53,8 +53,6 @@ class HeaderInjectingDataSourceFactoryTest {
             mapOf("X-Existing" to "1", "Authorization" to "Bearer token-b"),
             captorB.value.httpRequestHeaders,
         )
-        verify(delegateA).setRequestProperty("Authorization", "Bearer token-a")
-        verify(delegateB).setRequestProperty("Authorization", "Bearer token-b")
     }
 
     @Test
@@ -71,5 +69,50 @@ class HeaderInjectingDataSourceFactoryTest {
                 .createDataSource()
 
         assertEquals(expected, dataSource.responseHeaders)
+    }
+
+    @Test
+    fun extraHeadersOverrideExisting_emptyHeadersPassThrough_andForwardsDataSourceMethods() {
+        val delegate = mock(HttpDataSource::class.java)
+        val listener = mock(androidx.media3.datasource.TransferListener::class.java)
+        val uri = mock(Uri::class.java)
+        val buf = ByteArray(4)
+        `when`(delegate.open(org.mockito.ArgumentMatchers.any(DataSpec::class.java)))
+            .thenReturn(42L)
+        `when`(delegate.read(buf, 0, 4)).thenReturn(4)
+        `when`(delegate.uri).thenReturn(uri)
+
+        val overriding =
+            HeaderInjectingDataSourceFactory(
+                    DataSource.Factory { delegate },
+                    mapOf("Authorization" to "Bearer new"),
+                )
+                .createDataSource()
+        val spec =
+            DataSpec.Builder()
+                .setUri(uri)
+                .setHttpRequestHeaders(mapOf("Authorization" to "Bearer old"))
+                .build()
+        assertEquals(42L, overriding.open(spec))
+        val captor = ArgumentCaptor.forClass(DataSpec::class.java)
+        verify(delegate).open(captor.capture())
+        assertEquals(mapOf("Authorization" to "Bearer new"), captor.value.httpRequestHeaders)
+
+        overriding.addTransferListener(listener)
+        verify(delegate).addTransferListener(listener)
+        assertEquals(4, overriding.read(buf, 0, 4))
+        assertEquals(uri, overriding.uri)
+        overriding.close()
+        verify(delegate).close()
+
+        // Empty extra headers forwards original DataSpec instance unmodified
+        org.mockito.Mockito.clearInvocations(delegate)
+        val passThrough =
+            HeaderInjectingDataSourceFactory(DataSource.Factory { delegate }, emptyMap())
+                .createDataSource()
+        passThrough.open(spec)
+        val passthroughCaptor = ArgumentCaptor.forClass(DataSpec::class.java)
+        verify(delegate).open(passthroughCaptor.capture())
+        org.junit.Assert.assertSame(spec, passthroughCaptor.value)
     }
 }

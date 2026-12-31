@@ -1,3 +1,4 @@
+import AVFoundation
 import Testing
 
 @testable import ExpoTrackPlayer
@@ -39,5 +40,36 @@ struct StreamMetadataParserTests {
     let parsed = StreamMetadataParser.parseStreamTitle("Artist - Song - Remix")
     #expect(parsed.artist == "Artist")
     #expect(parsed.title == "Song - Remix")
+  }
+
+  @Test("parseTimedMetadata handles ICY StreamTitle, StreamUrl artwork filter, and empty items")
+  func parseTimedMetadataIcy() async {
+    let titleItem = AVMutableMetadataItem()
+    titleItem.keySpace = .icy
+    titleItem.key = "StreamTitle" as NSString
+    titleItem.value = "Daft Punk - Harder Better" as NSString
+
+    let artItem = AVMutableMetadataItem()
+    artItem.keySpace = .icy
+    artItem.key = "StreamUrl" as NSString
+    artItem.value = "https://cdn.example/cover.png?size=large#v1" as NSString
+
+    let parsed = await StreamMetadataParser.parseTimedMetadata([titleItem, artItem])
+    #expect(parsed?.title == "Harder Better")
+    #expect(parsed?.artist == "Daft Punk")
+    #expect(parsed?.artwork == "https://cdn.example/cover.png?size=large#v1")
+    #expect(parsed?.url == "https://cdn.example/cover.png?size=large#v1")
+    #expect(parsed?.raw == "Daft Punk - Harder Better")
+
+    let nonImageItem = AVMutableMetadataItem()
+    nonImageItem.keySpace = .icy
+    nonImageItem.key = "StreamUrl" as NSString
+    nonImageItem.value = "https://example.com/station" as NSString
+    let stationParsed = await StreamMetadataParser.parseTimedMetadata([nonImageItem])
+    #expect(stationParsed?.artwork == nil)
+    #expect(stationParsed?.url == "https://example.com/station")
+
+    let emptyParsed = await StreamMetadataParser.parseTimedMetadata([])
+    #expect(emptyParsed == nil)
   }
 }

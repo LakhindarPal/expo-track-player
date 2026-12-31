@@ -32,4 +32,4 @@ const sub = TrackPlayer.addEventListener(Event.TrackSourceRequested, async (even
 - Calling `event.resolve(patch)` updates the track in the logical queue and syncs it to [`useActualQueue()`](./api-hooks.md#useactualqueue) and [`useNowPlaying()`](./api-hooks.md#usenowplaying).
 - Supplying a fresh `uri` with `expiresAt` omitted clears any stale `expiresAt` on the track.
 - `event.resolve({ uri: require("./local.mp3") })` resolves numeric local assets automatically before forwarding natively.
-- Skipping, `stop()`, `clearQueue()`, `setQueue()`, or shifting/removing/replacing the pending index cancels the request and ignores late `resolve()` calls.
+- Skipping, `clearQueue()`, `setQueue()`, or shifting/removing/replacing the pending index cancels the request and ignores late `resolve()` calls. `stop()` keeps the pending request armed with `wasPlaying: false` and `resumePosition: 0`.

@@ -7,7 +7,7 @@ import { store } from "../state/store";
 /** Returns the active track's playback `position`, `buffered` position, and `duration` in seconds. */
 export function useProgress(): Progress {
   return useSyncExternalStore(
-    store.subscribe,
+    store.subscribeProgress,
     store.getProgressSnapshot,
     store.getProgressSnapshot,
   );

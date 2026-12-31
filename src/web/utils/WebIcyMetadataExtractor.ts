@@ -1,6 +1,7 @@
 import type { IcyMetadataEvent } from "../../types/options";
 
 const IMAGE_EXTENSIONS = [".jpg", ".jpeg", ".png", ".webp", ".gif", ".bmp"];
+const UTF8_DECODER = new TextDecoder("utf-8", { fatal: false });
 
 function looksLikeImageUrl(url: string): boolean {
   const clean = url.split("#")[0].split("?")[0].toLowerCase();
@@ -95,7 +96,7 @@ export class IcyByteDeinterleaver {
         this.metaRemaining -= take;
         if (this.metaRemaining === 0) {
           const bytes = new Uint8Array(this.metaBuffer);
-          const decoded = new TextDecoder("utf-8", { fatal: false }).decode(bytes);
+          const decoded = UTF8_DECODER.decode(bytes);
           this.onPayload(decoded);
           this.metaBuffer = [];
           this.audioRemaining = this.metaint;
@@ -128,7 +129,7 @@ export class WebIcyMetadataExtractor {
     })
       .then(async (response) => {
         const metaintStr = response.headers.get("icy-metaint");
-        if (!metaintStr || !response.body) {
+        if (!response.ok || !metaintStr || !response.body) {
           return;
         }
         const metaint = parseInt(metaintStr, 10);
@@ -166,6 +167,11 @@ export class WebIcyMetadataExtractor {
       })
       .catch(() => {
         // Fetch aborted or CORS prevented header access — ignore
+      })
+      .finally(() => {
+        if (this.controller === controller) {
+          this.controller = null;
+        }
       });
   }
 

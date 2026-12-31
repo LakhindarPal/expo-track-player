@@ -26,4 +26,4 @@ Use [`useAutoplayTrack()`](./api-hooks.md#useautoplaytrack) to show an "Up Next 
 - The recommendation promotes into the queue
 - `RepeatMode` changes away from `RepeatMode.Autoplay`
 - Shuffle is toggled or the queue is mutated
-- Playback skips (`skipTo`, `previous`) or `stop()` is called
+- Playback skips (`skipTo`, `previous`) or `clearQueue()` is called

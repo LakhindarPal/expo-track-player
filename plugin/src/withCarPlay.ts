@@ -1,4 +1,4 @@
-import { ConfigPlugin, withEntitlementsPlist, withInfoPlist } from "expo/config-plugins";
+import { type ConfigPlugin, withEntitlementsPlist, withInfoPlist } from "expo/config-plugins";
 
 interface SceneConfiguration {
   UISceneClassName: string;
@@ -7,6 +7,7 @@ interface SceneConfiguration {
 }
 
 interface SceneManifest {
+  UIApplicationSupportsMultipleScenes?: boolean;
   UISceneConfigurations?: Record<string, SceneConfiguration[]>;
 }
 
@@ -23,17 +24,20 @@ export const withCarPlay: ConfigPlugin = (config) => {
 
     const sceneManifest = config.modResults.UIApplicationSceneManifest as SceneManifest;
 
+    if (sceneManifest.UIApplicationSupportsMultipleScenes === undefined) {
+      sceneManifest.UIApplicationSupportsMultipleScenes = false;
+    }
+
     if (!sceneManifest.UISceneConfigurations) {
       sceneManifest.UISceneConfigurations = {};
     }
 
-    // Intentionally omitting UIWindowSceneSessionRoleApplication to allow standard
-    // AppDelegate fallback for the main iPhone application.
     sceneManifest.UISceneConfigurations["CPTemplateApplicationSceneSessionRoleApplication"] = [
       {
         UISceneClassName: "CPTemplateApplicationScene",
         UISceneConfigurationName: "CarPlay Configuration",
-        UISceneDelegateClassName: "$(PRODUCT_MODULE_NAME).CarPlaySceneDelegate",
+        // Matches @objc(CarPlaySceneDelegate) in ios/Delegates/CarPlaySceneDelegate.swift
+        UISceneDelegateClassName: "CarPlaySceneDelegate",
       },
     ];
 

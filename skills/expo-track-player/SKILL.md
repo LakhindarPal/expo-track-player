@@ -90,7 +90,7 @@ All references live directly under `./references/` (read only the files you need
 - [Dynamic & Expiring Sources](./references/dynamic-sources.md): Resolve lazy URIs, expiring signed URLs, and 401/403/410 retries with Event.TrackSourceRequested.
 - [Snapshots & Persistence](./references/snapshots.md): Capture and restore queue, position, and settings across app restarts with PlaybackSnapshot.
 - [Remote Controls, Cars & AirPlay](./references/remote-controls-and-cars.md): Configure lock-screen controls, Android Auto, CarPlay browse trees, and iOS AirPlay.
-- [Live Streams & ICY Metadata](./references/live-streams-and-icy.md): Handle live radio streams and extract real-time ICY/ID3 timed metadata across platforms.
+- [Live Streams & ICY Metadata](./references/live-streams-and-icy.md): Handle live radio streams and extract real-time ICY timed metadata across platforms.
 - [Web Support](./references/web.md): HTML5 Audio and Media Session behavior, preloading, and browser differences.
 
 ### API Reference

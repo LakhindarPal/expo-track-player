@@ -1,6 +1,6 @@
 import {
-  AndroidConfig,
-  ConfigPlugin,
+  type AndroidConfig,
+  type ConfigPlugin,
   withAndroidManifest,
   withDangerousMod,
 } from "expo/config-plugins";

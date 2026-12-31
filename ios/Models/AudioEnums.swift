@@ -18,6 +18,7 @@ enum RemoteCommandType: String, Enumerable {
   case seek
   case jumpForward = "jump-forward"
   case jumpBackward = "jump-backward"
+  case favorite
 }
 
 enum PlaybackStateValue: String {

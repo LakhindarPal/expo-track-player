@@ -1,6 +1,5 @@
 package expo.modules.trackplayer.utils
 
-import androidx.media3.common.MediaMetadata
 import androidx.media3.common.Metadata
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.extractor.metadata.icy.IcyInfo
@@ -10,72 +9,40 @@ import java.nio.charset.Charset
 @UnstableApi
 internal object StreamMetadataExtractor {
     private val IMAGE_EXTENSIONS = listOf(".jpg", ".jpeg", ".png", ".webp", ".gif", ".bmp")
-
-    // Windows-1252 C1 control byte replacements for ISO-8859-1 decoded ICY strings
-    private val WINDOWS_1252_C1 =
-        mapOf(
-            '\u0080' to '\u20AC',
-            '\u0082' to '\u201A',
-            '\u0083' to '\u0192',
-            '\u0084' to '\u201E',
-            '\u0085' to '\u2026',
-            '\u0086' to '\u2020',
-            '\u0087' to '\u2021',
-            '\u0088' to '\u02C6',
-            '\u0089' to '\u2030',
-            '\u008A' to '\u0160',
-            '\u008B' to '\u2039',
-            '\u008C' to '\u0152',
-            '\u008E' to '\u017D',
-            '\u0091' to '\u2018',
-            '\u0092' to '\u2019',
-            '\u0093' to '\u201C',
-            '\u0094' to '\u201D',
-            '\u0095' to '\u2022',
-            '\u0096' to '\u2013',
-            '\u0097' to '\u2014',
-            '\u0098' to '\u02DC',
-            '\u0099' to '\u2122',
-            '\u009A' to '\u0161',
-            '\u009B' to '\u203A',
-            '\u009C' to '\u0153',
-            '\u009E' to '\u017E',
-            '\u009F' to '\u0178',
-        )
+    private val ISO_8859_1: Charset = Charsets.ISO_8859_1
 
     fun extract(metadata: Metadata): IcyMetadataRecord? {
-        val builder = MediaMetadata.Builder()
+        var title: String? = null
+        var artist: String? = null
         var icyUrl: String? = null
         var rawPayload: String? = null
+        var foundIcy = false
 
         for (i in 0 until metadata.length()) {
-            val entry = metadata.get(i)
-            entry.populateMediaMetadata(builder)
-            if (entry is IcyInfo) {
-                entry.url?.takeIf { it.isNotEmpty() }?.let { icyUrl = it }
-                entry.rawMetadata?.let { rawBytes ->
-                    rawPayload = decodeIcyBytes(rawBytes)
+            val entry = metadata.get(i) as? IcyInfo ?: continue
+            foundIcy = true
+            entry.title
+                ?.takeIf { it.isNotEmpty() }
+                ?.let { rawTitle ->
+                    val repaired = repairWindows1252(rawTitle)
+                    val (parsedTitle, parsedArtist) = parseStreamTitle(repaired)
+                    title = parsedTitle
+                    artist = parsedArtist
                 }
+            entry.url?.takeIf { it.isNotEmpty() }?.let { icyUrl = it }
+            entry.rawMetadata?.let { rawBytes ->
+                rawPayload = decodeIcyBytes(rawBytes)
             }
         }
 
-        val built = builder.build()
-        var title = built.title?.toString()?.let(::repairWindows1252)
-        var artist = built.artist?.toString()?.let(::repairWindows1252)
-
-        if (artist == null && title != null) {
-            val (parsedTitle, parsedArtist) = parseStreamTitle(title)
-            title = parsedTitle
-            artist = parsedArtist
+        if (!foundIcy) {
+            return null
         }
 
-        val album = built.albumTitle?.toString()?.let(::repairWindows1252)
-        val artwork = built.artworkUri?.toString() ?: icyUrl?.takeIf(::looksLikeImageUrl)
-
+        val artwork = icyUrl?.takeIf(::looksLikeImageUrl)
         if (
             title == null &&
                 artist == null &&
-                album == null &&
                 artwork == null &&
                 icyUrl == null &&
                 rawPayload == null
@@ -86,7 +53,6 @@ internal object StreamMetadataExtractor {
         return IcyMetadataRecord(
             title = title,
             artist = artist,
-            album = album,
             artwork = artwork,
             url = icyUrl,
             raw = rawPayload,
@@ -110,14 +76,56 @@ internal object StreamMetadataExtractor {
         return if (!utf8.contains('\uFFFD')) {
             utf8
         } else {
-            repairWindows1252(String(bytes, Charset.forName("ISO-8859-1")))
+            repairWindows1252(String(bytes, ISO_8859_1))
         }
     }
 
+    private fun windows1252Char(ch: Char): Char =
+        when (ch) {
+            '\u0080' -> '\u20AC'
+            '\u0082' -> '\u201A'
+            '\u0083' -> '\u0192'
+            '\u0084' -> '\u201E'
+            '\u0085' -> '\u2026'
+            '\u0086' -> '\u2020'
+            '\u0087' -> '\u2021'
+            '\u0088' -> '\u02C6'
+            '\u0089' -> '\u2030'
+            '\u008A' -> '\u0160'
+            '\u008B' -> '\u2039'
+            '\u008C' -> '\u0152'
+            '\u008E' -> '\u017D'
+            '\u0091' -> '\u2018'
+            '\u0092' -> '\u2019'
+            '\u0093' -> '\u201C'
+            '\u0094' -> '\u201D'
+            '\u0095' -> '\u2022'
+            '\u0096' -> '\u2013'
+            '\u0097' -> '\u2014'
+            '\u0098' -> '\u02DC'
+            '\u0099' -> '\u2122'
+            '\u009A' -> '\u0161'
+            '\u009B' -> '\u203A'
+            '\u009C' -> '\u0153'
+            '\u009E' -> '\u017E'
+            '\u009F' -> '\u0178'
+            else -> ch
+        }
+
     private fun repairWindows1252(value: String): String {
+        // Fast path: avoid allocating StringBuilder when there are no C1 control chars (0x80..0x9F)
+        var needsRepair = false
+        for (i in value.indices) {
+            if (value[i] in '\u0080'..'\u009F') {
+                needsRepair = true
+                break
+            }
+        }
+        if (!needsRepair) return value
+
         val sb = StringBuilder(value.length)
-        for (ch in value) {
-            sb.append(WINDOWS_1252_C1[ch] ?: ch)
+        for (i in value.indices) {
+            sb.append(windows1252Char(value[i]))
         }
         return sb.toString()
     }

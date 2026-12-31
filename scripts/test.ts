@@ -19,15 +19,6 @@ if (args[0] && (SUBTARGETS as readonly string[]).includes(args[0])) {
   args.push(...restArgs);
 }
 
-if (
-  process.stdout.isTTY &&
-  !process.env.CI &&
-  !process.env.EXPO_NONINTERACTIVE &&
-  !args.includes("--watch")
-) {
-  args.push("--watch");
-}
-
 const isWatchMode = args.includes("--watch") || args.includes("--watchAll");
 
 if (!isWatchMode) {

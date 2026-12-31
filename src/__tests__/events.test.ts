@@ -14,6 +14,7 @@ import {
   INTERNAL_PROGRESS_UPDATE,
   INTERNAL_QUEUE_CHANGED,
   INTERNAL_REMOTE_BACKWARD,
+  INTERNAL_REMOTE_FAVORITE,
   INTERNAL_REMOTE_FORWARD,
   INTERNAL_REMOTE_NEXT,
   INTERNAL_REMOTE_PAUSE,
@@ -45,8 +46,13 @@ jest.mock("../ExpoTrackPlayerModule", () => ({
   setPlaybackSpeed: jest.fn(),
   setShuffleMode: jest.fn(),
   addTracks: jest.fn(),
+  addTrack: jest.fn(),
   insertTracks: jest.fn(),
+  insertTrack: jest.fn(),
   removeTrack: jest.fn(),
+  removeTracks: jest.fn(),
+  replaceTrack: jest.fn(),
+  replaceTracks: jest.fn(),
   moveTrack: jest.fn(),
   reshuffle: jest.fn(),
   skipTo: jest.fn(),
@@ -58,6 +64,8 @@ jest.mock("../ExpoTrackPlayerModule", () => ({
   clearSleepTimer: jest.fn(),
   setBrowseTree: jest.fn(),
   setAutoplayTrack: jest.fn(),
+  setTrackSourceListenerEnabled: jest.fn(),
+  resolveTrackSource: jest.fn(),
 }));
 
 describe("Events & Native Subscriptions Unit Tests", () => {
@@ -71,9 +79,10 @@ describe("Events & Native Subscriptions Unit Tests", () => {
   const emitNativeEvent = (eventName: string, payload: unknown) => {
     const calls = (ExpoTrackPlayerModule.addListener as jest.Mock).mock.calls;
     const match = calls.find((c: [string, (payload: unknown) => void]) => c[0] === eventName);
-    if (match && typeof match[1] === "function") {
-      match[1](payload);
+    if (!match || typeof match[1] !== "function") {
+      throw new Error(`No native listener registered for event: ${eventName}`);
     }
+    match[1](payload);
   };
 
   test("subscribes and fires PlaybackStateChanged, IsPlayingChanged, and PlaybackError", () => {
@@ -173,6 +182,12 @@ describe("Events & Native Subscriptions Unit Tests", () => {
       previousMode: RepeatMode.None,
       currentMode: RepeatMode.Autoplay,
     });
+    // Non-optimistic repeat mode + dedupe
+    TrackPlayer.setRepeatMode(RepeatMode.Queue);
+    expect(store.getRepeatModeSnapshot()).toBe(RepeatMode.Autoplay);
+    expect(repeatListener).toHaveBeenCalledTimes(1);
+    emitNativeEvent(INTERNAL_REPEAT_MODE_CHANGED, { repeatMode: RepeatMode.Autoplay });
+    expect(repeatListener).toHaveBeenCalledTimes(1);
 
     // Calling setVolume / setPlaybackSpeed does not emit optimistically; waits for native/web event and dedupes
     TrackPlayer.setVolume(0.8);
@@ -226,18 +241,24 @@ describe("Events & Native Subscriptions Unit Tests", () => {
     sub.remove();
   });
 
-  test("updates store.autoplayTrack on INTERNAL_AUTOPLAY_TRACK_CHANGED and clears on stop()", () => {
+  test("updates store.autoplayTrack on INTERNAL_AUTOPLAY_TRACK_CHANGED and keeps it intact on stop()", () => {
     const rec = { id: "rec-1", uri: "https://example.com/rec-1.mp3", title: "Recommended" };
     expect(store.getAutoplayTrackSnapshot()).toBeNull();
 
     emitNativeEvent(INTERNAL_AUTOPLAY_TRACK_CHANGED, { track: rec });
     expect(store.getAutoplayTrackSnapshot()).toEqual(rec);
 
+    // Non-destructive stop() does not clear autoplayTrack in JS store
+    TrackPlayer.stop();
+    expect(ExpoTrackPlayerModule.stop).toHaveBeenCalledTimes(1);
+    expect(store.getAutoplayTrackSnapshot()).toEqual(rec);
+
     emitNativeEvent(INTERNAL_AUTOPLAY_TRACK_CHANGED, { track: null });
     expect(store.getAutoplayTrackSnapshot()).toBeNull();
 
     emitNativeEvent(INTERNAL_AUTOPLAY_TRACK_CHANGED, { track: rec });
-    TrackPlayer.stop();
+    emitNativeEvent(INTERNAL_QUEUE_CHANGED, { tracks: [], playbackOrder: [], reason: "clear" });
+    emitNativeEvent(INTERNAL_AUTOPLAY_TRACK_CHANGED, { track: null });
     expect(store.getAutoplayTrackSnapshot()).toBeNull();
   });
 
@@ -249,12 +270,14 @@ describe("Events & Native Subscriptions Unit Tests", () => {
     const endedListener = jest.fn();
     const timerListener = jest.fn();
 
-    TrackPlayer.addEventListener(Event.TrackChanged, trackListener);
-    TrackPlayer.addEventListener(Event.QueueChanged, queueListener);
-    TrackPlayer.addEventListener(Event.MetadataChanged, metaListener);
-    TrackPlayer.addEventListener(Event.IcyMetadataReceived, icyListener);
-    TrackPlayer.addEventListener(Event.PlaybackEnded, endedListener);
-    TrackPlayer.addEventListener(Event.SleepTimerTriggered, timerListener);
+    const subs = [
+      TrackPlayer.addEventListener(Event.TrackChanged, trackListener),
+      TrackPlayer.addEventListener(Event.QueueChanged, queueListener),
+      TrackPlayer.addEventListener(Event.MetadataChanged, metaListener),
+      TrackPlayer.addEventListener(Event.IcyMetadataReceived, icyListener),
+      TrackPlayer.addEventListener(Event.PlaybackEnded, endedListener),
+      TrackPlayer.addEventListener(Event.SleepTimerTriggered, timerListener),
+    ];
 
     const tracks = [{ id: "1", uri: "http://example.com/audio.mp3" }];
     emitNativeEvent(INTERNAL_QUEUE_CHANGED, { tracks, playbackOrder: [0], reason: "add" });
@@ -293,6 +316,8 @@ describe("Events & Native Subscriptions Unit Tests", () => {
 
     emitNativeEvent(INTERNAL_SLEEP_TIMER_COMPLETE, {});
     expect(timerListener).toHaveBeenLastCalledWith({ mode: "duration" });
+
+    subs.forEach((s) => s.remove());
   });
 
   test("subscribes and fires all canonical Remote events", () => {
@@ -305,9 +330,12 @@ describe("Events & Native Subscriptions Unit Tests", () => {
       [Event.RemoteForward]: jest.fn(),
       [Event.RemoteBackward]: jest.fn(),
       [Event.RemoteStop]: jest.fn(),
+      [Event.RemoteFavorite]: jest.fn(),
     };
 
-    Object.entries(handlers).forEach(([evt, fn]) => TrackPlayer.addEventListener(evt as Event, fn));
+    const subs = Object.entries(handlers).map(([evt, fn]) =>
+      TrackPlayer.addEventListener(evt as Event, fn),
+    );
 
     emitNativeEvent(INTERNAL_REMOTE_PLAY, {});
     emitNativeEvent(INTERNAL_REMOTE_PAUSE, {});
@@ -317,14 +345,27 @@ describe("Events & Native Subscriptions Unit Tests", () => {
     emitNativeEvent(INTERNAL_REMOTE_FORWARD, { interval: 15 });
     emitNativeEvent(INTERNAL_REMOTE_BACKWARD, { interval: 10 });
     emitNativeEvent(INTERNAL_REMOTE_STOP, {});
+    emitNativeEvent(INTERNAL_REMOTE_FAVORITE, {});
 
-    expect(handlers[Event.RemotePlay]).toHaveBeenCalled();
-    expect(handlers[Event.RemotePause]).toHaveBeenCalled();
-    expect(handlers[Event.RemoteNext]).toHaveBeenCalled();
-    expect(handlers[Event.RemotePrevious]).toHaveBeenCalled();
+    expect(handlers[Event.RemotePlay]).toHaveBeenCalledTimes(1);
+    expect(handlers[Event.RemotePlay]).toHaveBeenCalledWith(undefined);
+    expect(handlers[Event.RemotePause]).toHaveBeenCalledTimes(1);
+    expect(handlers[Event.RemotePause]).toHaveBeenCalledWith(undefined);
+    expect(handlers[Event.RemoteNext]).toHaveBeenCalledTimes(1);
+    expect(handlers[Event.RemoteNext]).toHaveBeenCalledWith(undefined);
+    expect(handlers[Event.RemotePrevious]).toHaveBeenCalledTimes(1);
+    expect(handlers[Event.RemotePrevious]).toHaveBeenCalledWith(undefined);
+    expect(handlers[Event.RemoteSeek]).toHaveBeenCalledTimes(1);
     expect(handlers[Event.RemoteSeek]).toHaveBeenCalledWith({ position: 30 });
+    expect(handlers[Event.RemoteForward]).toHaveBeenCalledTimes(1);
     expect(handlers[Event.RemoteForward]).toHaveBeenCalledWith({ interval: 15 });
+    expect(handlers[Event.RemoteBackward]).toHaveBeenCalledTimes(1);
     expect(handlers[Event.RemoteBackward]).toHaveBeenCalledWith({ interval: 10 });
-    expect(handlers[Event.RemoteStop]).toHaveBeenCalled();
+    expect(handlers[Event.RemoteStop]).toHaveBeenCalledTimes(1);
+    expect(handlers[Event.RemoteStop]).toHaveBeenCalledWith(undefined);
+    expect(handlers[Event.RemoteFavorite]).toHaveBeenCalledTimes(1);
+    expect(handlers[Event.RemoteFavorite]).toHaveBeenCalledWith(undefined);
+
+    subs.forEach((s) => s.remove());
   });
 });

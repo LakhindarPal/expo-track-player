@@ -31,6 +31,29 @@ internal object BrowseTreeRepository {
         listeners.forEach { it() }
     }
 
+    fun clear() {
+        val hadNodes =
+            synchronized(lock) {
+                val nonEmpty = rootNodes.isNotEmpty() || nodeById.isNotEmpty()
+                rootNodes = emptyList()
+                nodeById.clear()
+                parentById.clear()
+                nonEmpty
+            }
+        if (hadNodes) {
+            listeners.forEach { it() }
+        }
+    }
+
+    fun resetForTesting() {
+        synchronized(lock) {
+            rootNodes = emptyList()
+            nodeById.clear()
+            parentById.clear()
+        }
+        listeners.clear()
+    }
+
     fun getNode(id: String): BrowseNodeRecord? =
         synchronized(lock) {
             if (id == ROOT_ID) {
@@ -70,9 +93,9 @@ internal object BrowseTreeRepository {
             if (node.id.isNotEmpty()) {
                 nodeById[node.id] = node
                 parentById[node.id] = parentId
-            }
-            node.children?.let { children ->
-                indexNodes(node.id, children)
+                node.children?.let { children ->
+                    indexNodes(node.id, children)
+                }
             }
         }
     }

@@ -12,7 +12,7 @@ A modern, playback-only audio player module for Expo (iOS, Android, and Web) bui
 
 ## Features
 
-- Background playback with lock screen / notification controls and audio focus handling
+- Background playback with lock screen / notification controls (including opt-in `RemoteCommand.Favorite`) and audio focus handling
 - Queue management with canonical insertion order and shuffle `playbackOrder`
 - Gapless **`RepeatMode.Autoplay`** with request-scoped recommendation loading
 - On-demand **`Event.TrackSourceRequested`** for lazy URIs, expiring signed URLs (`expiresAt`), and auth/gone retries
@@ -45,8 +45,8 @@ Add the config plugin to `app.json` / `app.config.js` and rebuild your developme
         "expo-track-player",
         {
           "enableBackgroundPlayback": true,
-          "enableAndroidAuto": true,
-          "enableCarPlay": true
+          "enableAndroidAuto": false,
+          "enableCarPlay": false
         }
       ]
     ]

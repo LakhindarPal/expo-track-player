@@ -141,13 +141,14 @@ describe("resolveSource Unit Tests & Edge Cases", () => {
 
     const { Image } = require("react-native");
     const { Asset } = require("expo-asset");
-    (Image.resolveAssetSource as jest.Mock).mockImplementationOnce(() => ({ uri: undefined }));
-    (Asset.fromModule as jest.Mock).mockImplementationOnce(() => ({
-      localUri: undefined,
-      uri: undefined,
-    }));
+    const imgMock = Image.resolveAssetSource as jest.Mock;
+    const assetMock = Asset.fromModule as jest.Mock;
+    imgMock.mockClear();
+    assetMock.mockClear();
+    imgMock.mockImplementationOnce(() => ({ uri: undefined }));
+    assetMock.mockImplementationOnce(() => ({ localUri: undefined, uri: undefined }));
 
-    const resolved = resolveBrowseTree([
+    const input = [
       {
         id: "broken-art-folder",
         title: "Folder",
@@ -164,10 +165,16 @@ describe("resolveSource Unit Tests & Edge Cases", () => {
             artwork: 7,
             track: { id: "t-ok", uri: 8, artwork: 9 },
           },
+          null as never,
         ],
       },
-    ]);
+    ];
+    const resolved = resolveBrowseTree(input);
 
+    expect(imgMock.mock.calls).toEqual([[5], [7], [9]]);
+    expect(assetMock.mock.calls).toEqual([[6], [8]]);
+    // Input objects are not mutated
+    expect(input[0].artwork).toBe(5);
     expect(resolved).toEqual([
       {
         id: "broken-art-folder",
@@ -183,5 +190,38 @@ describe("resolveSource Unit Tests & Edge Cases", () => {
         ],
       },
     ]);
+  });
+
+  test("handles non-finite numbers, null resolveAssetSource, localUri fallback, and non-plain objects", () => {
+    const { Image } = require("react-native");
+    const { Asset } = require("expo-asset");
+    expect(resolveSource({ id: "nf", uri: Number.NaN as never })).toBeNull();
+    expect(resolveSource({ id: "inf", uri: Infinity as never })).toBeNull();
+    expect(resolveSource({ id: "nf-art", uri: "ok.mp3", artwork: Number.NaN as never })).toEqual({
+      id: "nf-art",
+      uri: "ok.mp3",
+    });
+    expect(resolveSource({ id: "inf-art", uri: "ok.mp3", artwork: Infinity as never })).toEqual({
+      id: "inf-art",
+      uri: "ok.mp3",
+    });
+    expect(resolveSource([] as never)).toBeNull();
+    expect(resolveSourcePatch([] as never)).toBeNull();
+    expect(resolveMetadata([] as never)).toEqual({});
+
+    (Image.resolveAssetSource as jest.Mock).mockReturnValueOnce(null);
+    expect(resolveSource({ id: "null-art", uri: "ok.mp3", artwork: 12 })).toEqual({
+      id: "null-art",
+      uri: "ok.mp3",
+    });
+
+    (Asset.fromModule as jest.Mock).mockReturnValueOnce({
+      localUri: null,
+      uri: "https://fallback.example/a.mp3",
+    });
+    expect(resolveSource({ id: "fb", uri: 55 })).toEqual({
+      id: "fb",
+      uri: "https://fallback.example/a.mp3",
+    });
   });
 });

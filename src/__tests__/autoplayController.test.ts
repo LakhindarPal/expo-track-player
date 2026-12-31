@@ -51,7 +51,7 @@ describe("AutoplayController Edge Cases", () => {
     expect(controller.state).toBe("inactive");
   });
 
-  test("requests once and deduplicates identical (trackId, queueVersion)", () => {
+  test("requests once and deduplicates identical (currentIndex, trackId, queueVersion)", () => {
     const { controller, callbacks } = createHarness();
     const params = {
       repeatMode: RepeatMode.Autoplay,
@@ -65,16 +65,21 @@ describe("AutoplayController Edge Cases", () => {
     controller.evaluate(params);
 
     expect(callbacks.onRequestTrack).toHaveBeenCalledTimes(1);
+    expect(callbacks.onRequestTrack).toHaveBeenNthCalledWith(1, expect.any(String), 1);
     expect(controller.state).toBe("requested");
 
     // Switching away from Autoplay cancels active request
     controller.evaluate({ ...params, repeatMode: RepeatMode.None });
     expect(controller.state).toBe("inactive");
 
-    // Duplicate track id at a different queue index triggers a separate request
+    // Duplicate track id at a different queue index triggers a separate request with distinct requestId
     controller.evaluate({ ...params, currentIndex: 1 });
     controller.evaluate({ ...params, currentIndex: 2 });
     expect(callbacks.onRequestTrack).toHaveBeenCalledTimes(3);
+    expect(callbacks.onRequestTrack).toHaveBeenNthCalledWith(2, expect.any(String), 1);
+    expect(callbacks.onRequestTrack).toHaveBeenNthCalledWith(3, expect.any(String), 2);
+    const ids = callbacks.onRequestTrack.mock.calls.map((c) => c[0]);
+    expect(new Set(ids).size).toBe(3);
   });
 
   test("preloads on valid setTrack and ignores stale or duplicate requestIds", () => {
@@ -94,27 +99,39 @@ describe("AutoplayController Edge Cases", () => {
 
     controller.setTrack(reqId, track("rec"));
     expect(controller.state).toBe("preloading");
+    expect(callbacks.onPreload).toHaveBeenCalledTimes(1);
     expect(callbacks.onPreload).toHaveBeenCalledWith(track("rec"));
 
-    // Subsequent call for same ID after becoming preloading still validates against activeRequestId
+    // Duplicate call with the exact same reqId after entering preloading is ignored
+    controller.setTrack(reqId, track("dup"));
+    expect(callbacks.onPreload).toHaveBeenCalledTimes(1);
+    expect(controller.pendingTrack?.id).toBe("rec");
+
+    // Different stale ID is also ignored
     controller.setTrack("another-stale", track("stale2"));
+    expect(callbacks.onPreload).toHaveBeenCalledTimes(1);
     expect(controller.pendingTrack?.id).toBe("rec");
   });
 
   test("declining with null transitions to exhausted when idle and ends queue when waiting-for-next", () => {
     const { controller, callbacks } = createHarness();
-    controller.evaluate({
+    const params = {
       repeatMode: RepeatMode.Autoplay,
       currentIndex: 0,
       currentTrack: track("1"),
       queueVersion: 1,
       isLastInPlaybackOrder: true,
-    });
+    };
+    controller.evaluate(params);
     const req1 = callbacks.onRequestTrack.mock.calls[0][0];
     controller.setTrack(req1, null);
     expect(controller.state).toBe("exhausted");
     expect(callbacks.onEndedWithoutTrack).not.toHaveBeenCalled();
     expect(controller.onQueueEnded()).toBe(false);
+    expect(controller.onManualNext()).toBe(false);
+    controller.evaluate(params);
+    expect(controller.state).toBe("exhausted");
+    expect(callbacks.onRequestTrack).toHaveBeenCalledTimes(1);
 
     // Cancel and re-request, then press next() before declining
     controller.cancel();
@@ -151,7 +168,9 @@ describe("AutoplayController Edge Cases", () => {
     controller.setTrack(req1, track("rec1"));
 
     expect(controller.onManualNext()).toBe(true);
-    expect(callbacks.onPromote).toHaveBeenCalledWith(track("rec1"));
+    expect(callbacks.onPromote).toHaveBeenCalledTimes(1);
+    expect(callbacks.onPromote).toHaveBeenNthCalledWith(1, track("rec1"));
+    expect(controller.pendingTrack).toBeNull();
     expect(controller.state).toBe("inactive");
 
     // Now test waiting path
@@ -165,9 +184,12 @@ describe("AutoplayController Edge Cases", () => {
     const req2 = callbacks.onRequestTrack.mock.calls[1][0];
     expect(controller.onManualNext()).toBe(true);
     expect(controller.state).toBe("waiting-for-next");
+    expect(callbacks.onWaitingForNext).toHaveBeenCalledTimes(1);
 
     controller.setTrack(req2, track("rec2"));
-    expect(callbacks.onPromote).toHaveBeenCalledWith(track("rec2"));
+    expect(callbacks.onPromote).toHaveBeenCalledTimes(2);
+    expect(callbacks.onPromote).toHaveBeenNthCalledWith(2, track("rec2"));
+    expect(controller.pendingTrack).toBeNull();
     expect(controller.state).toBe("inactive");
   });
 
@@ -209,8 +231,11 @@ describe("AutoplayController Edge Cases", () => {
     controller.cancel();
     expect(callbacks.onCancelPreload).toHaveBeenCalledTimes(1);
     expect(controller.state).toBe("inactive");
+    controller.setTrack(req1, track("late1"));
+    expect(callbacks.onPreload).toHaveBeenCalledTimes(1);
+    expect(callbacks.onPromote).not.toHaveBeenCalled();
 
-    // Timeout after cancel must not fire
+    // Timeout after cancel must not fire and req2 is invalidated
     controller.evaluate({
       repeatMode: RepeatMode.Autoplay,
       currentIndex: 0,
@@ -218,14 +243,18 @@ describe("AutoplayController Edge Cases", () => {
       queueVersion: 2,
       isLastInPlaybackOrder: true,
     });
+    const req2 = callbacks.onRequestTrack.mock.calls[1][0];
     controller.onManualNext();
     controller.cancel();
+    controller.setTrack(req2, track("late2"));
     jest.advanceTimersByTime(10_000);
+    expect(callbacks.onPromote).not.toHaveBeenCalled();
     expect(callbacks.onEndedWithoutTrack).not.toHaveBeenCalled();
   });
 
-  test("onQueueEnded promotes only when preloading", () => {
-    const { controller, callbacks } = createHarness();
+  test("onQueueEnded promotes when preloading and waits when requested", () => {
+    jest.useFakeTimers();
+    const { controller, callbacks } = createHarness(5_000);
     expect(controller.onQueueEnded()).toBe(false);
 
     controller.evaluate({
@@ -236,11 +265,28 @@ describe("AutoplayController Edge Cases", () => {
       isLastInPlaybackOrder: true,
     });
     const req = callbacks.onRequestTrack.mock.calls[0][0];
-    expect(controller.onQueueEnded()).toBe(false);
+    expect(controller.onQueueEnded()).toBe(true);
+    expect(controller.state).toBe("waiting-for-next");
+    expect(callbacks.onWaitingForNext).toHaveBeenCalledTimes(1);
 
     controller.setTrack(req, track("rec"));
+    expect(controller.state).toBe("inactive");
+    expect(callbacks.onPromote).toHaveBeenNthCalledWith(1, track("rec"));
+    jest.advanceTimersByTime(10_000);
+    expect(callbacks.onEndedWithoutTrack).not.toHaveBeenCalled();
+
+    // Natural end while preloading promotes immediately
+    controller.evaluate({
+      repeatMode: RepeatMode.Autoplay,
+      currentIndex: 1,
+      currentTrack: track("rec"),
+      queueVersion: 2,
+      isLastInPlaybackOrder: true,
+    });
+    const req2 = callbacks.onRequestTrack.mock.calls[1][0];
+    controller.setTrack(req2, track("rec2"));
     expect(controller.onQueueEnded()).toBe(true);
-    expect(callbacks.onPromote).toHaveBeenCalledWith(track("rec"));
+    expect(callbacks.onPromote).toHaveBeenNthCalledWith(2, track("rec2"));
   });
 
   test("onTrackChanged emits on preload, clears on cancel/promote, and avoids duplicates/waiting flash", () => {
@@ -265,8 +311,21 @@ describe("AutoplayController Edge Cases", () => {
     controller.setTrack(req1, rec);
     expect(callbacks.onTrackChanged).toHaveBeenLastCalledWith(rec);
 
+    // Repeated evaluate while preloading does not duplicate onTrackChanged
+    controller.evaluate({
+      repeatMode: RepeatMode.Autoplay,
+      currentIndex: 0,
+      currentTrack: track("1"),
+      queueVersion: 1,
+      isLastInPlaybackOrder: true,
+    });
+    expect(callbacks.onTrackChanged).toHaveBeenCalledTimes(1);
+
     controller.cancel();
     expect(callbacks.onTrackChanged).toHaveBeenLastCalledWith(null);
+    expect(callbacks.onTrackChanged).toHaveBeenCalledTimes(2);
+    // Repeated cancel does not emit duplicate null
+    controller.cancel();
     expect(callbacks.onTrackChanged).toHaveBeenCalledTimes(2);
 
     // Waiting-for-next immediate promotion must not flash the track

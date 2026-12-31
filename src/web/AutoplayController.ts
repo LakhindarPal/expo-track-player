@@ -85,6 +85,7 @@ export class AutoplayController {
     }
 
     this.pendingTrack = track;
+    this.activeRequestId = null;
     if (wasWaiting) {
       this.promote();
       return;
@@ -96,6 +97,14 @@ export class AutoplayController {
   }
 
   onManualNext(): boolean {
+    return this.promoteOrWait();
+  }
+
+  onQueueEnded(): boolean {
+    return this.promoteOrWait();
+  }
+
+  private promoteOrWait(): boolean {
     if (this.state === "preloading" && this.pendingTrack) {
       this.promote();
       return true;
@@ -105,22 +114,17 @@ export class AutoplayController {
       this.callbacks.onWaitingForNext();
       this.waitTimeout = setTimeout(() => {
         if (this.state === "waiting-for-next") {
+          this.waitTimeout = null;
           this.activeRequestId = null;
+          this.lastRequestKey = null;
           this.state = "inactive";
+          this.emitTrackChanged(null);
           this.callbacks.onEndedWithoutTrack();
         }
       }, this.waitTimeoutMs);
       return true;
     }
     return this.state === "waiting-for-next";
-  }
-
-  onQueueEnded(): boolean {
-    if (this.state === "preloading" && this.pendingTrack) {
-      this.promote();
-      return true;
-    }
-    return false;
   }
 
   cancel(): void {

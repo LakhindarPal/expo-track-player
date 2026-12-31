@@ -3,8 +3,18 @@ import { Image } from "react-native";
 
 import type { AudioMetadata, BrowseNode, Track, TrackSourcePatch } from "../types/options";
 
+export const isPlainObject = (value: unknown): value is Record<string, unknown> =>
+  value !== null && typeof value === "object" && !Array.isArray(value);
+
+const isFiniteModuleId = (value: unknown): value is number =>
+  typeof value === "number" && Number.isFinite(value);
+
 function applyResolvedArtwork<T extends { artwork?: string | number }>(target: T): void {
   if (typeof target.artwork !== "number") {
+    return;
+  }
+  if (!Number.isFinite(target.artwork)) {
+    delete target.artwork;
     return;
   }
   const resolved = Image.resolveAssetSource(target.artwork);
@@ -17,16 +27,19 @@ function applyResolvedArtwork<T extends { artwork?: string | number }>(target: T
 
 function resolveAssetUri(assetId: number): string | null {
   const asset = Asset.fromModule(assetId);
-  return asset.localUri ?? asset.uri ?? null;
+  return asset.localUri || asset.uri || null;
 }
 
 export function resolveMetadata(metadata: AudioMetadata): AudioMetadata {
+  if (!isPlainObject(metadata)) {
+    return {};
+  }
   const resolved: AudioMetadata = { ...metadata };
   applyResolvedArtwork(resolved);
   return resolved;
 }
 
-export function resolveBrowseNode(node: BrowseNode): BrowseNode {
+function resolveBrowseNode(node: BrowseNode): BrowseNode {
   const resolved: BrowseNode = { ...node };
   applyResolvedArtwork(resolved);
   if (resolved.track !== undefined) {
@@ -38,7 +51,7 @@ export function resolveBrowseNode(node: BrowseNode): BrowseNode {
     }
   }
   if (Array.isArray(resolved.children)) {
-    resolved.children = resolved.children.map(resolveBrowseNode);
+    resolved.children = resolved.children.filter(isPlainObject).map(resolveBrowseNode);
   }
   return resolved;
 }
@@ -47,13 +60,16 @@ export function resolveBrowseTree(tree: BrowseNode[]): BrowseNode[] {
   if (!Array.isArray(tree)) {
     return [];
   }
-  return tree.map(resolveBrowseNode);
+  return tree.filter(isPlainObject).map(resolveBrowseNode);
 }
 
 export function resolveSourcePatch(patch: TrackSourcePatch): TrackSourcePatch | null {
+  if (!isPlainObject(patch)) {
+    return null;
+  }
   const resolved: TrackSourcePatch = { ...patch };
   if (typeof resolved.uri === "number") {
-    const sourceUri = resolveAssetUri(resolved.uri);
+    const sourceUri = isFiniteModuleId(resolved.uri) ? resolveAssetUri(resolved.uri) : null;
     if (!sourceUri) {
       return null;
     }
@@ -72,7 +88,7 @@ export function resolveSources(sources: Track[]): Track[] {
 }
 
 export function resolveSource(source?: Track | null): Track | null {
-  if (source == null) {
+  if (!isPlainObject(source)) {
     return null;
   }
 
@@ -80,7 +96,9 @@ export function resolveSource(source?: Track | null): Track | null {
   applyResolvedArtwork(resolvedSource);
 
   if (typeof resolvedSource.uri === "number") {
-    const sourceUri = resolveAssetUri(resolvedSource.uri);
+    const sourceUri = isFiniteModuleId(resolvedSource.uri)
+      ? resolveAssetUri(resolvedSource.uri)
+      : null;
     if (!sourceUri) {
       return null;
     }

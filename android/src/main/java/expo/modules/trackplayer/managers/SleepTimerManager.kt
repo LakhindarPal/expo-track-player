@@ -31,8 +31,15 @@ internal class SleepTimerManager(
         cancelScheduledOnly()
         onPauseAtEndChanged(false)
 
-        val delayMs = (durationSeconds * 1000.0).toLong().coerceAtLeast(1L)
-        val endMs = clock() + delayMs
+        val delayMsDouble = durationSeconds * 1000.0
+        val delayMs =
+            if (!delayMsDouble.isFinite() || delayMsDouble >= MAX_DELAY_MS.toDouble()) {
+                MAX_DELAY_MS
+            } else {
+                delayMsDouble.toLong().coerceAtLeast(1L)
+            }
+        val now = clock()
+        val endMs = if (Long.MAX_VALUE - now < delayMs) Long.MAX_VALUE else now + delayMs
         val nextState = SleepTimerState.Duration(endMs.toDouble())
         state = nextState
         onStateChanged(nextState)
@@ -106,11 +113,13 @@ internal class SleepTimerManager(
     }
 
     companion object {
+        private const val MAX_DELAY_MS = 365L * 24L * 60L * 60L * 1000L
+        private val mainHandler by lazy { Handler(Looper.getMainLooper()) }
+
         private fun defaultScheduler(): (Long, () -> Unit) -> () -> Unit = { delayMs, action ->
-            val handler = Handler(Looper.getMainLooper())
             val runnable = Runnable(action)
-            handler.postDelayed(runnable, delayMs)
-            val cancel: () -> Unit = { handler.removeCallbacks(runnable) }
+            mainHandler.postDelayed(runnable, delayMs)
+            val cancel: () -> Unit = { mainHandler.removeCallbacks(runnable) }
             cancel
         }
     }

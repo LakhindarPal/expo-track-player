@@ -3,22 +3,51 @@ import ExpoModulesCore
 
 public class ExpoTrackPlayerModule: Module {
   var singletonPlaylist: AudioPlaylist? = nil
+  var audioContentType: AudioContentType = .music
   var audioMixing: AudioMixingMode = .exclusive
-  var interruptedPlayers = Set<String>()
-  var playerVolumes = [String: Float]()
+  var isDestroyed = false
+  var notificationTokens: [NSObjectProtocol] = []
+  var wasInterrupted = false
+  var preInterruptionVolume: Float?
+
+  func configureAudioSession() {
+    let session = AVAudioSession.sharedInstance()
+    let mode: AVAudioSession.Mode = (audioContentType == .speech) ? .spokenAudio : .default
+    let categoryOptions: AVAudioSession.CategoryOptions = (audioMixing == .mix) ? [.mixWithOthers] : []
+    try? session.setCategory(.playback, mode: mode, options: categoryOptions)
+  }
 
   public func definition() -> ModuleDefinition {
     Name("ExpoTrackPlayer")
 
     OnCreate {
+      isDestroyed = false
       setupInterruptionHandling()
     }
 
     OnDestroy {
-      singletonPlaylist?.destroy()
+      isDestroyed = true
+      let playlist = singletonPlaylist
       singletonPlaylist = nil
-      NotificationCenter.default.removeObserver(self)
-      try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+      let tokens = notificationTokens
+      notificationTokens.removeAll()
+      let cleanup = {
+        #if os(iOS) && canImport(CarPlay)
+        CarPlayManager.shared.onPlaySiblingsRequest = nil
+        #endif
+        playlist?.destroy()
+        for token in tokens {
+          NotificationCenter.default.removeObserver(token)
+        }
+        if playlist != nil {
+          try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+        }
+      }
+      if Thread.isMainThread {
+        cleanup()
+      } else {
+        DispatchQueue.main.async(execute: cleanup)
+      }
     }
 
     View(ExpoAirPlayButton.self)
@@ -27,14 +56,14 @@ public class ExpoTrackPlayerModule: Module {
 
     AsyncFunction("setup") { (options: SetupOptions?, promise: Promise) in
       DispatchQueue.main.async {
+        guard !self.isDestroyed else {
+          promise.reject("ERR_DESTROYED", "ExpoTrackPlayer module has been destroyed")
+          return
+        }
         if self.singletonPlaylist == nil {
-          let mixing = options?.audioMixing ?? .exclusive
-          self.audioMixing = mixing
-
-          let session = AVAudioSession.sharedInstance()
-          let mode: AVAudioSession.Mode = (options?.contentType == .speech) ? .spokenAudio : .default
-          let categoryOptions: AVAudioSession.CategoryOptions = (mixing == .mix) ? [.mixWithOthers] : []
-          try? session.setCategory(.playback, mode: mode, options: categoryOptions)
+          self.audioContentType = options?.contentType ?? .music
+          self.audioMixing = options?.audioMixing ?? .exclusive
+          self.configureAudioSession()
 
           let avQueuePlayer = AVQueuePlayer(items: [])
           let playlist = AudioPlaylist(
@@ -68,8 +97,9 @@ public class ExpoTrackPlayerModule: Module {
     Function("previous") { self.onPlaylist { $0.previous() } }
     Function("skipTo") { (index: Int) in self.onPlaylist { $0.skipTo(index: index) } }
 
-    AsyncFunction("seekTo") { (seconds: Double) in
-      await self.singletonPlaylist?.seekTo(seconds: seconds)
+    Function("seekTo") { (seconds: Double) in
+      let validSeconds = seconds.isFinite ? max(0, seconds) : 0
+      self.onPlaylist { $0.seekTo(seconds: validSeconds) }
     }
 
     Function("addTrack") { (source: AudioSource) in self.onPlaylist { $0.addTracks([source]) } }
@@ -107,17 +137,21 @@ public class ExpoTrackPlayerModule: Module {
 
     Function("setRemoteControls") { (options: RemoteControlConfig) in
       self.onPlaylist { playlist in
-        playlist.setActiveForLockScreen(true, metadata: playlist.metadata, options: options)
+        playlist.setActiveForLockScreen(options: options)
       }
     }
 
     Function("updateMetadata") { (metadata: Metadata) in
       self.onPlaylist { playlist in
-        playlist.metadata = metadata
-        if playlist.isActiveForLockScreen {
-          MediaController.shared.refreshActivePlayable(playlist, options: playlist.remoteControlConfig)
-        }
-        playlist.emitMetadataChanged(metadata)
+        guard !playlist.queueManager.isEmpty else { return }
+        let merged = Metadata(
+          title: metadata.title ?? playlist.metadata?.title,
+          artist: metadata.artist ?? playlist.metadata?.artist,
+          album: metadata.album ?? playlist.metadata?.album,
+          artwork: metadata.artwork ?? playlist.metadata?.artwork,
+          isFavorite: metadata.isFavorite ?? playlist.metadata?.isFavorite
+        )
+        playlist.applyMetadata(merged)
       }
     }
 

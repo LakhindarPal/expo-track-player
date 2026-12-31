@@ -18,6 +18,8 @@ export interface Track {
   duration?: number;
   /** Set `true` for live streams (enables ICY metadata extraction when configured and disables seeking in system controls). */
   isLive?: boolean;
+  /** Whether the track is marked as a favorite (drives the heart button in Android/iOS system controls when `RemoteCommand.Favorite` is enabled). */
+  isFavorite?: boolean;
   /** Explicit MIME type hint (e.g. `"audio/mpeg"`, `"application/x-mpegURL"`). */
   mimeType?: string;
   /** Optional Unix timestamp in milliseconds when `uri` expires (triggers proactive refresh within 10s when a `TrackSourceRequested` listener is attached). */
@@ -83,6 +85,8 @@ export interface AudioMetadata {
   album?: string;
   /** Artwork URL or static `require(...)` image asset module ID. */
   artwork?: string | number;
+  /** Updates the favorite/heart state in Android/iOS system controls when `RemoteCommand.Favorite` is enabled. */
+  isFavorite?: boolean;
 }
 
 /** Node in the hierarchical media browse tree for Android Auto and CarPlay. */
@@ -182,6 +186,8 @@ export const RemoteCommand = {
   Seek: "seek",
   JumpForward: "jump-forward",
   JumpBackward: "jump-backward",
+  /** Heart/favorite button on Android notifications/Auto/Wear and iOS CarPlay/Watch (`likeCommand`). No-op on Web (unsupported by browser `MediaSession`). */
+  Favorite: "favorite",
 } as const;
 
 export type RemoteCommand = (typeof RemoteCommand)[keyof typeof RemoteCommand];

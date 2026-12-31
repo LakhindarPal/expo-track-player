@@ -10,6 +10,7 @@ import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
+import expo.modules.trackplayer.models.AudioSource
 import expo.modules.trackplayer.models.PlaybackErrorCode
 import expo.modules.trackplayer.models.PlaybackStateValue
 import expo.modules.trackplayer.models.TrackPlayerEvent
@@ -20,6 +21,7 @@ internal class PlayerEventReporter(
     private val player: ExoPlayer,
     private val updateIntervalMs: Long,
     private val emitEvent: (TrackPlayerEvent) -> Unit,
+    private val getCurrentSource: () -> AudioSource?,
     private val onProgressTick: (positionMs: Long, durationMs: Long, isPlaying: Boolean) -> Unit,
     private val onMediaItemTransition: (mediaItem: MediaItem?, reason: Int) -> Unit,
     private val onPlaybackEnded: () -> Unit,
@@ -32,7 +34,6 @@ internal class PlayerEventReporter(
         ((error: PlaybackException, code: PlaybackErrorCode, message: String) -> Boolean)? =
         null,
 ) {
-    @Volatile
     var isPlayingSnapshot = false
         private set
 
@@ -45,10 +46,12 @@ internal class PlayerEventReporter(
         object : Runnable {
             override fun run() {
                 if (!isUpdating) return
-                if (player.isPlaying) {
-                    sendProgressUpdate()
-                    onProgressTick(player.currentPosition, player.duration, true)
+                if (!player.isPlaying) {
+                    stopUpdating()
+                    return
                 }
+                sendProgressUpdate()
+                onProgressTick(player.currentPosition, player.duration, true)
                 handler.postDelayed(this, updateIntervalMs.coerceAtLeast(100L))
             }
         }
@@ -58,17 +61,17 @@ internal class PlayerEventReporter(
             override fun onIsPlayingChanged(isPlaying: Boolean) {
                 val isTransient =
                     !isPlaying &&
-                        (player.playbackState == Player.STATE_BUFFERING ||
-                            player.playbackState == Player.STATE_ENDED)
+                        player.playWhenReady &&
+                        player.playbackState == Player.STATE_BUFFERING
                 if (!isTransient) {
                     emitIsPlayingIfChanged(isPlaying)
-                } else if (player.playbackState == Player.STATE_ENDED) {
-                    emitIsPlayingIfChanged(false)
                 }
                 if (isPlaying) {
                     hasErrorState = false
                     startUpdating()
                     onPlayingStarted()
+                } else {
+                    stopUpdating()
                 }
             }
 
@@ -79,6 +82,7 @@ internal class PlayerEventReporter(
                     hasErrorState = false
                 }
                 if (playbackState == Player.STATE_ENDED) {
+                    stopUpdating()
                     emitIsPlayingIfChanged(false)
                     onPlaybackEnded()
                 }
@@ -110,6 +114,7 @@ internal class PlayerEventReporter(
             }
 
             override fun onPlayerError(error: PlaybackException) {
+                stopUpdating()
                 emitIsPlayingIfChanged(false)
                 emitClassifiedError(error)
             }
@@ -138,15 +143,26 @@ internal class PlayerEventReporter(
     }
 
     fun release() {
-        isUpdating = false
-        handler.removeCallbacks(updateRunnable)
+        stopUpdating()
         player.removeListener(listener)
     }
 
     fun sendProgressUpdate() {
-        val duration = if (player.duration != C.TIME_UNSET) player.duration / 1000.0 else 0.0
+        val source = getCurrentSource()
+        val duration =
+            if (source?.isLive == true) {
+                0.0
+            } else if (player.duration != C.TIME_UNSET && player.duration > 0L) {
+                player.duration / 1000.0
+            } else {
+                source?.duration?.takeIf { it.isFinite() && it > 0.0 } ?: 0.0
+            }
         val buffered =
-            if (player.bufferedPosition != C.TIME_UNSET) player.bufferedPosition / 1000.0 else 0.0
+            if (player.bufferedPosition != C.TIME_UNSET) {
+                (player.bufferedPosition / 1000.0).coerceAtLeast(0.0)
+            } else {
+                0.0
+            }
         emitEvent(
             TrackPlayerEvent.PlaybackProgress(
                 position = (player.currentPosition / 1000.0).coerceAtLeast(0.0),
@@ -166,7 +182,7 @@ internal class PlayerEventReporter(
         hasErrorState = false
     }
 
-    fun sendPlaybackStateUpdate(error: String? = null) {
+    fun sendPlaybackStateUpdate() {
         val state =
             when {
                 isSourceRequestPending() -> PlaybackStateValue.BUFFERING
@@ -178,9 +194,9 @@ internal class PlayerEventReporter(
                 player.playbackState == Player.STATE_ENDED -> PlaybackStateValue.ENDED
                 else -> PlaybackStateValue.IDLE
             }
-        if (state == lastReportedState && error == null) return
+        if (state == lastReportedState) return
         lastReportedState = state
-        emitEvent(TrackPlayerEvent.PlaybackStateChanged(state = state, error = error))
+        emitEvent(TrackPlayerEvent.PlaybackStateChanged(state = state))
     }
 
     private fun startUpdating() {
@@ -190,6 +206,12 @@ internal class PlayerEventReporter(
         handler.post(updateRunnable)
     }
 
+    private fun stopUpdating() {
+        if (!isUpdating) return
+        isUpdating = false
+        handler.removeCallbacks(updateRunnable)
+    }
+
     private fun emitClassifiedError(error: PlaybackException) {
         val code =
             when (error.errorCode) {
@@ -197,6 +219,8 @@ internal class PlayerEventReporter(
                 PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS,
                 PlaybackException.ERROR_CODE_IO_FILE_NOT_FOUND,
                 PlaybackException.ERROR_CODE_IO_NO_PERMISSION,
+                PlaybackException.ERROR_CODE_IO_CLEARTEXT_NOT_PERMITTED,
+                PlaybackException.ERROR_CODE_IO_READ_POSITION_OUT_OF_RANGE,
                 PlaybackException.ERROR_CODE_IO_UNSPECIFIED -> PlaybackErrorCode.NETWORK
 
                 PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT,

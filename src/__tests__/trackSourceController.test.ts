@@ -49,21 +49,41 @@ describe("TrackSourceController", () => {
       "expired",
     );
 
-    controller.request({ index: 0, reason: "expired", resumePosition: 0, wasPlaying: true });
+    controller.request({
+      index: 0,
+      reason: "expired",
+      resumePosition: 0,
+      wasPlaying: true,
+      track: track({ expiresAt: 1_000 }),
+    });
     expect(callbacks.onWaiting).toHaveBeenCalledTimes(1);
     expect(callbacks.onRequest).toHaveBeenCalledTimes(1);
+    expect(callbacks.onRequest).toHaveBeenCalledWith(
+      expect.objectContaining({
+        index: 0,
+        reason: "expired",
+        resumePosition: 0,
+        wasPlaying: true,
+        requestId: expect.any(String),
+      }),
+    );
 
     // Same load attempt won't loop proactively again
     expect(controller.needsProactiveRefresh(0, track({ expiresAt: 1_000 }), 5_000)).toBeNull();
+
+    // resetProactiveAttempt clears only proactive guard for that track
+    controller.resetProactiveAttempt(0, track({ expiresAt: 1_000 }));
+    expect(controller.needsProactiveRefresh(0, track({ expiresAt: 1_000 }), 5_000)).toBe("expired");
 
     // Resetting attempt state allows future loads of the same slot to refresh again
     controller.resetAttemptState();
     expect(controller.needsProactiveRefresh(0, track({ expiresAt: 1_000 }), 5_000)).toBe("expired");
   });
 
-  test("allows max 1 reactive error retry per load attempt", () => {
+  test("allows max 1 reactive error retry per load attempt and keys by track id fallback to index", () => {
     const { controller } = createHarness();
-    expect(controller.canRetryError(1)).toBe(true);
+    expect(controller.canRetryError(-1)).toBe(false);
+    expect(controller.canRetryError(1, track({ id: "song-a" }))).toBe(true);
 
     controller.request({
       index: 1,
@@ -71,15 +91,29 @@ describe("TrackSourceController", () => {
       resumePosition: 42,
       wasPlaying: true,
       error: { code: "network", message: "HTTP 403" },
+      track: track({ id: "song-a" }),
     });
-    expect(controller.canRetryError(1)).toBe(false);
-    expect(controller.canRetryError(2)).toBe(true);
+    // Track id moved to index 0 still remembers error retry was spent
+    expect(controller.canRetryError(0, track({ id: "song-a" }))).toBe(false);
+    expect(controller.canRetryError(2, track({ id: "song-b" }))).toBe(true);
+
+    // No id falls back to index key
+    const noId = { uri: "https://example.com/noid.mp3" } as Track;
+    controller.request({
+      index: 3,
+      reason: "error",
+      resumePosition: 0,
+      wasPlaying: false,
+      track: noId,
+    });
+    expect(controller.canRetryError(3, noId)).toBe(false);
+    expect(controller.canRetryError(4, noId)).toBe(true);
 
     controller.resetAttemptState();
-    expect(controller.canRetryError(1)).toBe(true);
+    expect(controller.canRetryError(1, track({ id: "song-a" }))).toBe(true);
   });
 
-  test("resolves valid patch, ignores stale requestId, and fails on null or blank uri", () => {
+  test("resolves valid patch, ignores stale requestId, and fails on null, empty, blank, or non-string uri", () => {
     const { controller, callbacks } = createHarness();
     controller.request({ index: 0, reason: "missing", resumePosition: 0, wasPlaying: true });
     const reqId = callbacks.onRequest.mock.calls[0][0].requestId;
@@ -94,31 +128,46 @@ describe("TrackSourceController", () => {
       { uri: "https://example.com/fresh.mp3", expiresAt: 99_999 },
     );
 
-    // Null resolve fails
-    controller.resetAttemptState();
-    controller.request({ index: 0, reason: "missing", resumePosition: 0, wasPlaying: true });
-    controller.resolve(callbacks.onRequest.mock.calls[1][0].requestId, null);
-    expect(callbacks.onFailed).toHaveBeenCalledTimes(1);
-
-    // Blank uri fails
-    controller.resetAttemptState();
-    controller.request({ index: 0, reason: "missing", resumePosition: 0, wasPlaying: true });
-    controller.resolve(callbacks.onRequest.mock.calls[2][0].requestId, { uri: "   " });
-    expect(callbacks.onFailed).toHaveBeenCalledTimes(2);
+    const invalidPatches: unknown[] = [null, { uri: "" }, { uri: "   " }, { uri: 12345 }];
+    invalidPatches.forEach((patch, i) => {
+      controller.resetAttemptState();
+      controller.request({ index: 0, reason: "missing", resumePosition: 0, wasPlaying: true });
+      const id = callbacks.onRequest.mock.calls[i + 1][0].requestId;
+      controller.resolve(id, patch as never);
+      expect(callbacks.onFailed).toHaveBeenCalledTimes(i + 1);
+      expect(callbacks.onFailed).toHaveBeenLastCalledWith(
+        expect.objectContaining({ requestId: id, index: 0, reason: "missing" }),
+      );
+    });
   });
 
-  test("safety timeout fails pending request and cancel prevents timeout firing", () => {
+  test("safety timeout fails pending request, ignores late resolve, and cancel prevents timeout firing", () => {
     jest.useFakeTimers();
     const { controller, callbacks } = createHarness(5_000);
 
-    controller.request({ index: 0, reason: "expired", resumePosition: 0, wasPlaying: true });
+    controller.request({
+      index: 0,
+      reason: "expired",
+      resumePosition: 0,
+      wasPlaying: true,
+      track: track({ expiresAt: 1_000 }),
+    });
+    const timedOutId = callbacks.onRequest.mock.calls[0][0].requestId;
     jest.advanceTimersByTime(4_999);
     expect(callbacks.onFailed).not.toHaveBeenCalled();
     jest.advanceTimersByTime(1);
     expect(callbacks.onFailed).toHaveBeenCalledTimes(1);
+    controller.resolve(timedOutId, { uri: "https://example.com/too-late.mp3" });
+    expect(callbacks.onResolved).not.toHaveBeenCalled();
 
     controller.resetAttemptState();
-    controller.request({ index: 0, reason: "expired", resumePosition: 0, wasPlaying: true });
+    controller.request({
+      index: 0,
+      reason: "expired",
+      resumePosition: 0,
+      wasPlaying: true,
+      track: track({ expiresAt: 1_000 }),
+    });
     controller.cancel();
     jest.advanceTimersByTime(10_000);
     expect(callbacks.onFailed).toHaveBeenCalledTimes(1);

@@ -37,6 +37,8 @@ final class SleepTimerManager {
     self.schedule = schedule
   }
 
+  private static let maxDelaySeconds: Double = 365.0 * 24.0 * 60.0 * 60.0
+
   func startDuration(_ durationSeconds: Double) {
     guard durationSeconds.isFinite, durationSeconds > 0 else {
       clear()
@@ -45,12 +47,13 @@ final class SleepTimerManager {
     cancelScheduledOnly()
     onPauseAtEndChanged(false)
 
-    let endMs = clock() + durationSeconds * 1000.0
+    let clampedSeconds = min(durationSeconds, Self.maxDelaySeconds)
+    let endMs = clock() + clampedSeconds * 1000.0
     let nextState = SleepTimerState.duration(endTimestamp: endMs)
     state = nextState
     onStateChanged(nextState)
 
-    cancelScheduled = schedule(durationSeconds) { [weak self] in
+    cancelScheduled = schedule(clampedSeconds) { [weak self] in
       guard let self else { return }
       self.cancelScheduled = nil
       self.state = nil

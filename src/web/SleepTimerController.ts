@@ -7,6 +7,8 @@ export interface SleepTimerCallbacks {
   onTriggered(mode: SleepTimerMode): void;
 }
 
+const MAX_TIMEOUT_MS = 2_147_483_647;
+
 /**
  * Pure controller managing mutually exclusive duration (wall-clock) and
  * afterTracks sleep timers on Web.
@@ -34,17 +36,40 @@ export class SleepTimerController {
       return;
     }
     this.cancelTimeoutOnly();
-    const endTimestamp = this.now() + durationSeconds * 1000;
+    const durationMs = durationSeconds * 1000;
+    const endTimestamp = this.now() + durationMs;
     this.state = { mode: "duration", endTimestamp };
     this.callbacks.onStateChanged(this.state);
+    this.scheduleChunk(durationMs, endTimestamp);
+  }
 
+  private scheduleChunk(remainingMs: number, endTimestamp: number): void {
+    if (remainingMs <= 0) {
+      this.fireDurationExpiry();
+      return;
+    }
+    const delay = Math.min(remainingMs, MAX_TIMEOUT_MS);
+    const chunkStart = this.now();
     this.timeout = setTimeout(() => {
       this.timeout = null;
-      this.state = null;
-      this.callbacks.onStateChanged(null);
-      this.callbacks.onPause();
-      this.callbacks.onTriggered("duration");
-    }, durationSeconds * 1000);
+      if (this.state?.mode !== "duration" || this.state.endTimestamp !== endTimestamp) {
+        return;
+      }
+      if (delay >= remainingMs && remainingMs <= MAX_TIMEOUT_MS) {
+        this.fireDurationExpiry();
+        return;
+      }
+      const elapsed = Math.max(delay, this.now() - chunkStart);
+      this.scheduleChunk(Math.max(0, remainingMs - elapsed), endTimestamp);
+    }, delay);
+  }
+
+  private fireDurationExpiry(): void {
+    this.timeout = null;
+    this.state = null;
+    this.callbacks.onStateChanged(null);
+    this.callbacks.onPause();
+    this.callbacks.onTriggered("duration");
   }
 
   startTracks(count: number): void {

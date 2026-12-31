@@ -1,11 +1,11 @@
 package expo.modules.trackplayer.service
 
-import android.net.Uri
 import android.os.Bundle
 import androidx.annotation.OptIn
+import androidx.core.net.toUri
+import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
-import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.session.LibraryResult
 import androidx.media3.session.MediaLibraryService
@@ -18,6 +18,7 @@ import com.google.common.util.concurrent.Futures
 import com.google.common.util.concurrent.ListenableFuture
 import expo.modules.trackplayer.managers.BrowseTreeRepository
 import expo.modules.trackplayer.models.BrowseNodeRecord
+import expo.modules.trackplayer.models.RemoteCommandType
 
 @OptIn(UnstableApi::class)
 internal class AudioMediaSessionCallback(private val service: TrackPlayerService) :
@@ -31,7 +32,7 @@ internal class AudioMediaSessionCallback(private val service: TrackPlayerService
             MediaMetadata.Builder()
                 .setTitle(this.title)
                 .setSubtitle(this.subtitle)
-                .setArtworkUri(this.artwork?.let(Uri::parse))
+                .setArtworkUri(this.artwork?.takeIf { it.isNotBlank() }?.toUri())
                 .setIsBrowsable(isBrowsable)
                 .setIsPlayable(isPlayable)
                 .setMediaType(
@@ -67,8 +68,10 @@ internal class AudioMediaSessionCallback(private val service: TrackPlayerService
         val children = BrowseTreeRepository.getChildren(parentId).map { it.toMediaItem() }
         val paged =
             if (pageSize > 0 && page >= 0) {
-                val fromIndex = (page * pageSize).coerceIn(0, children.size)
-                val toIndex = ((page + 1) * pageSize).coerceIn(0, children.size)
+                val sizeLong = children.size.toLong()
+                val fromIndex = (page.toLong() * pageSize.toLong()).coerceIn(0L, sizeLong).toInt()
+                val toIndex =
+                    ((page.toLong() + 1L) * pageSize.toLong()).coerceIn(0L, sizeLong).toInt()
                 children.subList(fromIndex, toIndex)
             } else {
                 children
@@ -97,10 +100,14 @@ internal class AudioMediaSessionCallback(private val service: TrackPlayerService
         startPositionMs: Long,
     ): ListenableFuture<MediaSession.MediaItemsWithStartPosition> {
         if (mediaItems.size == 1 && mediaItems[0].localConfiguration == null) {
-            val mediaId = mediaItems[0].mediaId
-            if (service.playBrowseSiblings(mediaId)) {
+            val prepared = service.prepareBrowseItems(mediaItems[0].mediaId)
+            if (prepared != null) {
                 return Futures.immediateFuture(
-                    MediaSession.MediaItemsWithStartPosition(emptyList(), 0, 0L)
+                    MediaSession.MediaItemsWithStartPosition(
+                        prepared.first,
+                        prepared.second,
+                        C.TIME_UNSET,
+                    )
                 )
             }
         }
@@ -117,72 +124,45 @@ internal class AudioMediaSessionCallback(private val service: TrackPlayerService
         session: MediaSession,
         controller: MediaSession.ControllerInfo,
     ): MediaSession.ConnectionResult {
-        return try {
-            val availablePlayerCommands =
-                MediaSession.ConnectionResult.DEFAULT_PLAYER_COMMANDS.buildUpon()
-                    .add(Player.COMMAND_SEEK_IN_CURRENT_MEDIA_ITEM)
-                    .add(Player.COMMAND_SEEK_FORWARD)
-                    .add(Player.COMMAND_SEEK_BACK)
-                    .apply {
-                        if (service.supportsPreviousTrack()) {
-                            add(Player.COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM)
-                            add(Player.COMMAND_SEEK_TO_PREVIOUS)
-                        }
-                        if (service.supportsNextTrack()) {
-                            add(Player.COMMAND_SEEK_TO_NEXT_MEDIA_ITEM)
-                            add(Player.COMMAND_SEEK_TO_NEXT)
-                        }
-                        if (service.supportsStop()) {
-                            add(Player.COMMAND_STOP)
-                        }
-                    }
-                    .build()
+        val isTrustedCaller =
+            session.isMediaNotificationController(controller) ||
+                session.isAutoCompanionController(controller) ||
+                session.isAutomotiveController(controller) ||
+                controller.packageName == service.packageName ||
+                controller.isTrusted
 
-            val availableSessionCommands =
-                MediaSession.ConnectionResult.DEFAULT_SESSION_COMMANDS.buildUpon()
-                    .add(SessionCommand(TrackPlayerService.ACTION_SEEK_BACKWARD, Bundle.EMPTY))
-                    .add(SessionCommand(TrackPlayerService.ACTION_SEEK_FORWARD, Bundle.EMPTY))
-                    .apply {
-                        if (service.supportsPreviousTrack()) {
-                            add(
-                                SessionCommand(
-                                    TrackPlayerService.ACTION_PREVIOUS_TRACK,
-                                    Bundle.EMPTY,
-                                )
-                            )
-                        }
-                        if (service.supportsNextTrack()) {
-                            add(SessionCommand(TrackPlayerService.ACTION_NEXT_TRACK, Bundle.EMPTY))
-                        }
-                        if (service.supportsStop()) {
-                            add(SessionCommand(TrackPlayerService.ACTION_STOP, Bundle.EMPTY))
-                        }
-                    }
-                    .build()
-
-            MediaSession.ConnectionResult.AcceptedResultBuilder(session, controller)
-                .setAvailablePlayerCommands(availablePlayerCommands)
-                .setAvailableSessionCommands(availableSessionCommands)
-                .build()
-        } catch (_: Exception) {
-            MediaSession.ConnectionResult.reject()
+        if (!isTrustedCaller) {
+            return MediaSession.ConnectionResult.reject()
         }
+
+        val availablePlayerCommands =
+            service.buildAvailablePlayerCommands(
+                MediaSession.ConnectionResult.DEFAULT_PLAYER_COMMANDS
+            )
+        val availableSessionCommands =
+            service.buildAvailableSessionCommands(
+                MediaSession.ConnectionResult.DEFAULT_SESSION_COMMANDS
+            )
+
+        return MediaSession.ConnectionResult.AcceptedResultBuilder(session, controller)
+            .setAvailablePlayerCommands(availablePlayerCommands)
+            .setAvailableSessionCommands(availableSessionCommands)
+            .build()
     }
 
     override fun onCustomCommand(
         session: MediaSession,
         controller: MediaSession.ControllerInfo,
-        command: SessionCommand,
+        customCommand: SessionCommand,
         args: Bundle,
     ): ListenableFuture<SessionResult> {
-        when (command.customAction) {
-            TrackPlayerService.ACTION_SEEK_FORWARD -> service.seekForward()
-            TrackPlayerService.ACTION_SEEK_BACKWARD -> service.seekBackward()
-            TrackPlayerService.ACTION_NEXT_TRACK -> service.nextTrack()
-            TrackPlayerService.ACTION_PREVIOUS_TRACK -> service.previousTrack()
-            TrackPlayerService.ACTION_STOP -> service.stopPlayback()
-            else -> return super.onCustomCommand(session, controller, command, args)
+        if (
+            customCommand.customAction == TrackPlayerService.ACTION_TOGGLE_FAVORITE &&
+                service.supportsCapability(RemoteCommandType.FAVORITE)
+        ) {
+            service.toggleFavoriteFromRemote()
+            return Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
         }
-        return Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
+        return super.onCustomCommand(session, controller, customCommand, args)
     }
 }

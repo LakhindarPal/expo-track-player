@@ -25,18 +25,29 @@ class TrackSourceManagerTest {
     private val resolved = mutableListOf<Pair<TrackSourceManager.Request, TrackSourcePatch>>()
     private val failed = mutableListOf<TrackSourceManager.Request>()
     private var waitingCount = 0
+    private var lastDelayMs: Long? = null
+    private var scheduledTimeout: (() -> Unit)? = null
+    private var cancelCount = 0
 
     private fun createManager(hasListener: Boolean = true): TrackSourceManager {
         requests.clear()
         resolved.clear()
         failed.clear()
         waitingCount = 0
+        lastDelayMs = null
+        scheduledTimeout = null
+        cancelCount = 0
         return TrackSourceManager(
                 onRequest = { requests.add(it) },
                 onWaiting = { waitingCount++ },
                 onResolved = { req, patch -> resolved.add(req to patch) },
                 onFailed = { failed.add(it) },
                 clock = { nowMs },
+                schedule = { delayMs, action ->
+                    lastDelayMs = delayMs
+                    scheduledTimeout = action
+                    { cancelCount++ }
+                },
             )
             .apply {
                 this.hasListener = hasListener
@@ -110,7 +121,9 @@ class TrackSourceManagerTest {
     @Test
     fun requestResolveAndRetryGuards_workCorrectly() {
         val manager = createManager(hasListener = true)
-        assertTrue(manager.canRetryError(0))
+        val songA = AudioSource(id = "song-a", uri = "https://example.com/a.mp3")
+        val songB = AudioSource(id = "song-b", uri = "https://example.com/b.mp3")
+        assertTrue(manager.canRetryError(0, songA))
 
         manager.request(
             index = 0,
@@ -119,11 +132,13 @@ class TrackSourceManagerTest {
             wasPlaying = true,
             errorCode = PlaybackErrorCode.NETWORK,
             errorMessage = "HTTP 403",
+            source = songA,
         )
         assertEquals(1, waitingCount)
         assertEquals(1, requests.size)
-        assertFalse(manager.canRetryError(0))
-        assertTrue(manager.canRetryError(1))
+        // Same track id moved to index 2 still remembers error retry was spent
+        assertFalse(manager.canRetryError(2, songA))
+        assertTrue(manager.canRetryError(0, songB))
 
         val reqId = requests[0].requestId
         manager.resolve("stale-id", TrackSourcePatch(uri = "https://example.com/bad.mp3"))
@@ -136,11 +151,11 @@ class TrackSourceManagerTest {
 
         // Resetting allows retry again on a fresh load
         manager.resetAttemptState()
-        assertTrue(manager.canRetryError(0))
+        assertTrue(manager.canRetryError(0, songA))
     }
 
     @Test
-    fun resolveNullOrBlank_failsAndCancelDropsPending() {
+    fun resolveNullOrBlank_failsAndCancelDropsPendingAndTimeoutWorks() {
         val manager = createManager(hasListener = true)
         manager.request(
             index = 0,
@@ -162,14 +177,42 @@ class TrackSourceManagerTest {
         assertEquals(2, failed.size)
 
         manager.resetAttemptState()
+        val expSource =
+            AudioSource(id = "exp", uri = "https://example.com/exp.mp3", expiresAt = 1_000.0)
         manager.request(
             index = 0,
             reason = TrackSourceRequestReason.EXPIRED,
             resumePositionMs = 0L,
             wasPlaying = true,
+            source = expSource,
         )
+        val cancelledReqId = requests.last().requestId
         manager.cancel()
         assertNull(manager.pending)
+        assertTrue(cancelCount >= 1)
+        // Late resolve after cancel is ignored
+        manager.resolve(cancelledReqId, TrackSourcePatch(uri = "https://example.com/late.mp3"))
+        assertTrue(resolved.isEmpty())
+
+        // resetProactiveAttempt allows proactive refresh again without wiping error guard
+        assertNull(manager.needsProactiveRefresh(0, expSource))
+        manager.resetProactiveAttempt(0, expSource)
+        assertEquals(TrackSourceRequestReason.EXPIRED, manager.needsProactiveRefresh(0, expSource))
+
+        // Safety timeout fails pending request and ignores late resolve
+        manager.request(
+            index = 0,
+            reason = TrackSourceRequestReason.EXPIRED,
+            resumePositionMs = 0L,
+            wasPlaying = true,
+            source = expSource,
+        )
+        val timedOutId = requests.last().requestId
+        assertEquals(TrackSourceManager.TIMEOUT_MS, lastDelayMs)
+        scheduledTimeout?.invoke()
+        assertEquals(3, failed.size)
+        manager.resolve(timedOutId, TrackSourcePatch(uri = "https://example.com/too-late.mp3"))
+        assertTrue(resolved.isEmpty())
     }
 
     @Test
@@ -214,12 +257,13 @@ class TrackSourceManagerTest {
             )
         )
 
-        // Proactive loop guard blocks re-request for same index until reset
+        // Proactive loop guard blocks re-request for same track until reset
         manager.request(
             index = 0,
             reason = TrackSourceRequestReason.EXPIRED,
             resumePositionMs = 0L,
             wasPlaying = true,
+            source = AudioSource(id = "1", uri = "https://example.com/1.mp3", expiresAt = 1_000.0),
         )
         assertNull(
             manager.needsProactiveRefresh(
@@ -259,6 +303,44 @@ class TrackSourceManagerTest {
         val plainError =
             PlaybackException("network down", null, PlaybackException.ERROR_CODE_IO_UNSPECIFIED)
         assertFalse(TrackSourceManager.isAuthOrGoneHttpError(plainError))
+
+        // 2-node cause cycle terminates cleanly (depth < 16 guard)
+        val a = RuntimeException("a")
+        val b = RuntimeException("b", a)
+        a.initCause(b)
+        val cyclicPlaybackError =
+            PlaybackException("cycle", a, PlaybackException.ERROR_CODE_IO_UNSPECIFIED)
+        assertFalse(TrackSourceManager.isAuthOrGoneHttpError(cyclicPlaybackError))
+    }
+
+    @Test
+    fun cancelIfFrom_and_cancelIfInRange_onlyCancelMatchingPendingRequests() {
+        val manager = createManager(hasListener = true)
+        val track = AudioSource(id = "p", uri = "https://example.com/p.mp3", expiresAt = 1_000.0)
+        manager.request(
+            index = 2,
+            reason = TrackSourceRequestReason.EXPIRED,
+            resumePositionMs = 0L,
+            wasPlaying = true,
+            source = track,
+        )
+        manager.cancelIfFrom(3)
+        assertEquals(2, manager.pending?.index)
+        manager.cancelIfInRange(0, 1)
+        assertEquals(2, manager.pending?.index)
+        manager.cancelIfInRange(1, 2)
+        assertNull(manager.pending)
+        assertEquals(TrackSourceRequestReason.EXPIRED, manager.needsProactiveRefresh(2, track))
+
+        manager.request(
+            index = 2,
+            reason = TrackSourceRequestReason.EXPIRED,
+            resumePositionMs = 0L,
+            wasPlaying = true,
+            source = track,
+        )
+        manager.cancelIfFrom(2)
+        assertNull(manager.pending)
     }
 
     @Test

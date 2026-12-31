@@ -20,6 +20,7 @@ enum class RemoteCommandType(val value: String) : Enumerable {
     SEEK("seek"),
     JUMP_FORWARD("jump-forward"),
     JUMP_BACKWARD("jump-backward"),
+    FAVORITE("favorite"),
 }
 
 internal enum class PlaybackStateValue(val value: String) {

@@ -14,33 +14,9 @@ enum SleepTimerState: Equatable {
   }
 }
 
-enum RemotePlayerEvent: Equatable {
-  case play
-  case pause
-  case next
-  case previous
-  case seek(position: Double)
-  case forward(interval: Double)
-  case backward(interval: Double)
-  case stop
-
-  var asTrackPlayerEvent: TrackPlayerEvent {
-    switch self {
-    case .play: return .remotePlay
-    case .pause: return .remotePause
-    case .next: return .remoteNext
-    case .previous: return .remotePrevious
-    case .seek(let position): return .remoteSeek(position: position)
-    case .forward(let interval): return .remoteForward(interval: interval)
-    case .backward(let interval): return .remoteBackward(interval: interval)
-    case .stop: return .remoteStop
-    }
-  }
-}
-
 enum TrackPlayerEvent {
   case playbackProgress(position: Double, bufferedPosition: Double, duration: Double)
-  case playbackStateChanged(state: PlaybackStateValue, error: String? = nil)
+  case playbackStateChanged(state: PlaybackStateValue)
   case isPlayingChanged(isPlaying: Bool)
   case playbackError(code: PlaybackErrorCode, message: String, trackIndex: Int)
   case repeatModeChanged(repeatMode: LoopMode)
@@ -71,6 +47,7 @@ enum TrackPlayerEvent {
   case remoteForward(interval: Double)
   case remoteBackward(interval: Double)
   case remoteStop
+  case remoteFavorite
 
   static let allEventNames: [String] = [
     "playbackProgress",
@@ -99,6 +76,7 @@ enum TrackPlayerEvent {
     "remoteForward",
     "remoteBackward",
     "remoteStop",
+    "remoteFavorite",
   ]
 
   var name: String {
@@ -129,6 +107,7 @@ enum TrackPlayerEvent {
     case .remoteForward: return "remoteForward"
     case .remoteBackward: return "remoteBackward"
     case .remoteStop: return "remoteStop"
+    case .remoteFavorite: return "remoteFavorite"
     }
   }
 
@@ -136,10 +115,8 @@ enum TrackPlayerEvent {
     switch self {
     case .playbackProgress(let position, let bufferedPosition, let duration):
       return ["position": position, "bufferedPosition": bufferedPosition, "duration": duration]
-    case .playbackStateChanged(let state, let error):
-      var dict: [String: Any] = ["state": state.rawValue]
-      if let error { dict["error"] = error }
-      return dict
+    case .playbackStateChanged(let state):
+      return ["state": state.rawValue]
     case .isPlayingChanged(let isPlaying):
       return ["isPlaying": isPlaying]
     case .playbackError(let code, let message, let trackIndex):
@@ -189,7 +166,7 @@ enum TrackPlayerEvent {
         ]
       }
       return dict
-    case .remotePlay, .remotePause, .remoteNext, .remotePrevious, .remoteStop:
+    case .remotePlay, .remotePause, .remoteNext, .remotePrevious, .remoteStop, .remoteFavorite:
       return [:]
     case .remoteSeek(let position):
       return ["position": position]

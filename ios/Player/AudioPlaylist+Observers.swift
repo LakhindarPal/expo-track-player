@@ -9,6 +9,8 @@ extension AudioPlaylist: AVPlayerItemMetadataOutputPushDelegate {
       return
     }
     itemGeneration += 1
+    hasError = false
+    isEnded = false
     icyMetadataManager.reset()
     player.removeAllItems()
     playerItemsByIndex.removeAll()
@@ -72,19 +74,24 @@ extension AudioPlaylist: AVPlayerItemMetadataOutputPushDelegate {
       attachMetadataOutput(to: item)
       attachEndObservers(to: item)
       emitTrackChanged(newIndex, reason: .autoplay)
-      evaluateAutoplay()
+      if !requestProactiveRefreshIfNeeded(index: newIndex, resumeTime: 0, wasPlaying: true) {
+        evaluateAutoplay()
+      }
       return
     }
 
-    pendingAutoplayTransitionIndex = newIndex
     itemGeneration += 1
+    hasError = false
+    isEnded = false
     player.removeAllItems()
+    emitTrackChanged(newIndex, reason: .autoplay)
+    if requestProactiveRefreshIfNeeded(index: newIndex, resumeTime: 0, wasPlaying: true) {
+      return
+    }
     if player.canInsert(item, after: nil) { player.insert(item, after: nil) }
     attachMetadataOutput(to: item)
     attachEndObservers(to: item)
     player.playImmediately(atRate: currentRate)
-    emitTrackChanged(newIndex, reason: .autoplay)
-    pendingAutoplayTransitionIndex = nil
     evaluateAutoplay()
   }
 
@@ -99,7 +106,7 @@ extension AudioPlaylist: AVPlayerItemMetadataOutputPushDelegate {
     player.publisher(for: \.currentItem)
       .receive(on: DispatchQueue.main)
       .sink { [weak self] newItem in
-        guard let self else { return }
+        guard let self, self.player.currentItem === newItem else { return }
         if self.autoplayManager.isStagedItem(newItem) {
           self.autoplayManager.onStagedItemTransitioned()
           return
@@ -108,16 +115,23 @@ extension AudioPlaylist: AVPlayerItemMetadataOutputPushDelegate {
         self.attachMetadataOutput(to: newItem)
         self.attachEndObservers(to: newItem)
 
-        if let match = self.playerItemsByIndex.first(where: { $0.value === newItem }),
-           match.key != self.queueManager.currentTrackIndex {
-          self.trackSourceManager.resetAttemptState()
-          self.queueManager.skipTo(actualIndex: match.key)
-          self.icyMetadataManager.reset()
-          let reason: TrackChangedReason = self.pendingAutoplayTransitionIndex == match.key ? .autoplay : .completed
-          self.pendingAutoplayTransitionIndex = nil
-          self.emitTrackChanged(match.key, reason: reason)
-          self.ensureNextItemEnqueued()
-          self.evaluateAutoplay()
+        if let match = self.playerItemsByIndex.first(where: { $0.value === newItem }) {
+          let isSameIndexRepeat =
+            match.key == self.queueManager.currentTrackIndex &&
+            self.queueManager.loopMode == .queue &&
+            self.queueManager.count == 1
+          if match.key != self.queueManager.currentTrackIndex || isSameIndexRepeat {
+            let wasPlaying = self.shouldPreservePlayback
+            self.trackSourceManager.resetAttemptState()
+            self.queueManager.skipTo(actualIndex: match.key)
+            self.icyMetadataManager.reset()
+            self.playerItemsByIndex = [match.key: newItem]
+            self.emitTrackChanged(match.key, reason: .completed)
+            if !self.requestProactiveRefreshIfNeeded(index: match.key, resumeTime: 0, wasPlaying: wasPlaying) {
+              self.ensureNextItemEnqueued()
+              self.evaluateAutoplay()
+            }
+          }
         }
       }
       .store(in: &cancellables)
@@ -137,8 +151,12 @@ extension AudioPlaylist: AVPlayerItemMetadataOutputPushDelegate {
           self.emitPlaybackState(.buffering)
         case .paused:
           self.emitIsPlayingIfChanged(false)
-          let nextState: PlaybackStateValue = self.hasError ? .error : (self.isEnded ? .ended : (self.player.currentItem != nil ? .ready : .idle))
-          self.emitPlaybackState(nextState)
+          if self.trackSourceManager.pending != nil {
+            self.emitPlaybackState(.buffering)
+          } else {
+            let nextState: PlaybackStateValue = self.hasError ? .error : (self.isEnded ? .ended : (self.player.currentItem != nil ? .ready : .idle))
+            self.emitPlaybackState(nextState)
+          }
         @unknown default:
           break
         }
@@ -181,12 +199,12 @@ extension AudioPlaylist: AVPlayerItemMetadataOutputPushDelegate {
     observedItemId = itemId
 
     let gen = itemGeneration
-    endTimeObserver = NotificationCenter.default.addObserver(forName: .AVPlayerItemDidPlayToEndTime, object: item, queue: .main) { [weak self] _ in
-      guard let self, self.itemGeneration == gen else { return }
-      self.handleItemDidPlayToEnd()
+    endTimeObserver = NotificationCenter.default.addObserver(forName: .AVPlayerItemDidPlayToEndTime, object: item, queue: .main) { [weak self, weak item] _ in
+      guard let self, let item, self.itemGeneration == gen else { return }
+      self.handleItemDidPlayToEnd(finishedItem: item)
     }
-    failedEndObserver = NotificationCenter.default.addObserver(forName: .AVPlayerItemFailedToPlayToEndTime, object: item, queue: .main) { [weak self] notification in
-      guard let self, self.itemGeneration == gen else { return }
+    failedEndObserver = NotificationCenter.default.addObserver(forName: .AVPlayerItemFailedToPlayToEndTime, object: item, queue: .main) { [weak self, weak item] notification in
+      guard let self, let item, self.itemGeneration == gen else { return }
       let nsError = notification.userInfo?[AVPlayerItemFailedToPlayToEndTimeErrorKey] as? NSError
       self.handleItemFailure(item: item, error: nsError)
     }
@@ -199,29 +217,40 @@ extension AudioPlaylist: AVPlayerItemMetadataOutputPushDelegate {
   }
 
   func requestProactiveRefreshIfNeeded(index: Int, resumeTime: Double, wasPlaying: Bool) -> Bool {
-    guard queueManager.actualQueue.indices.contains(index),
-          let refreshReason = trackSourceManager.needsProactiveRefresh(index: index, source: queueManager.actualQueue[index]) else {
+    guard queueManager.actualQueue.indices.contains(index) else { return false }
+    let source = queueManager.actualQueue[index]
+    guard let refreshReason = trackSourceManager.needsProactiveRefresh(index: index, source: source) else {
       return false
     }
     player.pause()
-    trackSourceManager.request(index: index, reason: refreshReason, resumeTime: resumeTime, wasPlaying: wasPlaying)
+    trackSourceManager.request(
+      index: index,
+      reason: refreshReason,
+      resumeTime: resumeTime,
+      wasPlaying: wasPlaying,
+      source: source
+    )
     return true
   }
 
   private func handleItemFailure(item: AVPlayerItem, error: NSError?) {
+    guard player.currentItem === item else { return }
     let idx = queueManager.currentTrackIndex
+    guard trackSourceManager.pending?.index != idx else { return }
+    let source = queueManager.actualQueue.indices.contains(idx) ? queueManager.actualQueue[idx] : nil
+    let shouldResume = shouldPreservePlayback
     let code = Self.classifyError(error)
     let message = error?.localizedDescription ?? "Playback failed"
     if TrackSourceManager.isAuthOrGoneHttpError(item: item, error: error),
-       trackSourceManager.canRetryError(index: idx) {
-      let shouldResume = isPlaying || player.timeControlStatus == .waitingToPlayAtSpecifiedRate
+       trackSourceManager.canRetryError(index: idx, source: source) {
       trackSourceManager.request(
         index: idx,
         reason: .error,
         resumeTime: currentTime,
         wasPlaying: shouldResume,
         errorCode: code,
-        errorMessage: message
+        errorMessage: message,
+        source: source
       )
       return
     }
@@ -238,12 +267,26 @@ extension AudioPlaylist: AVPlayerItemMetadataOutputPushDelegate {
     observedItemId = nil
   }
 
-  private func handleItemDidPlayToEnd() {
+  private func handleItemDidPlayToEnd(finishedItem: AVPlayerItem) {
+    let autoAdvanced = player.currentItem != nil && player.currentItem !== finishedItem
+    let hasAutoplayContinuation =
+      queueManager.loopMode == .autoplay &&
+      queueManager.isLastInPlaybackOrder() &&
+      (autoplayManager.state == .preloading ||
+        autoplayManager.state == .staged ||
+        autoplayManager.state == .requested ||
+        autoplayManager.state == .waitingForNext)
+    let nextIdx = queueManager.getNextQueueIndex()
     let hasNextOrRepeat =
+      autoAdvanced ||
       queueManager.loopMode == .track ||
-      (queueManager.loopMode == .autoplay && (autoplayManager.state == .preloading || autoplayManager.state == .staged)) ||
-      queueManager.getNextQueueIndex() != nil
-    if sleepTimerManager.onTrackCompleted(hasNextOrRepeat: hasNextOrRepeat) {
+      hasAutoplayContinuation ||
+      nextIdx != nil
+    let stoppedBySleep = sleepTimerManager.onTrackCompleted(hasNextOrRepeat: hasNextOrRepeat)
+    if autoAdvanced {
+      return
+    }
+    if stoppedBySleep && hasNextOrRepeat {
       return
     }
     if queueManager.loopMode == .track {
@@ -255,11 +298,29 @@ extension AudioPlaylist: AVPlayerItemMetadataOutputPushDelegate {
       }
       return
     }
-    if queueManager.loopMode == .autoplay && autoplayManager.onQueueEndedFallback(player: player) { return }
-    if queueManager.loopMode == .queue, let firstIdx = queueManager.playbackOrder.first {
-      queueManager.skipTo(actualIndex: firstIdx)
-      syncPlayer(startingAt: firstIdx, autoplay: true)
-      emitTrackChanged(firstIdx, reason: .completed)
+    if queueManager.loopMode == .autoplay &&
+       queueManager.isLastInPlaybackOrder() &&
+       autoplayManager.onQueueEndedFallback(player: player) {
+      return
+    }
+    if let nextIdx {
+      let sameSingleTrack = nextIdx == queueManager.currentTrackIndex
+      queueManager.skipTo(actualIndex: nextIdx)
+      emitTrackChanged(nextIdx, reason: .completed)
+      if sameSingleTrack &&
+         player.currentItem != nil &&
+         trackSourceManager.needsProactiveRefresh(index: nextIdx, source: queueManager.actualQueue[nextIdx]) == nil {
+        let gen = itemGeneration
+        player.seek(to: .zero, toleranceBefore: .zero, toleranceAfter: .zero) { [weak self] _ in
+          guard let self, self.itemGeneration == gen else { return }
+          self.player.playImmediately(atRate: self.currentRate)
+        }
+      } else {
+        syncPlayer(startingAt: nextIdx, autoplay: true)
+      }
+      if trackSourceManager.pending == nil {
+        evaluateAutoplay()
+      }
       return
     }
     finishQueueEnded()
@@ -272,27 +333,43 @@ extension AudioPlaylist: AVPlayerItemMetadataOutputPushDelegate {
   ) {
     let items = groups.flatMap(\.items)
     guard !items.isEmpty else { return }
-    Task {
-      guard let record = await StreamMetadataParser.parseTimedMetadata(items) else { return }
+    let gen = itemGeneration
+    Task { [weak self] in
+      guard let record = await StreamMetadataParser.parseTimedMetadata(items),
+            !Task.isCancelled else {
+        return
+      }
       await MainActor.run {
+        guard let self, !self.isDestroyed, self.itemGeneration == gen else { return }
         self.icyMetadataManager.onMetadataReceived(record, currentMetadata: self.metadata)
       }
     }
   }
 
   func emitProgress() {
+    let pos = currentTime
     var buffered: Double = 0
-    if let range = player.currentItem?.loadedTimeRanges.first?.timeRangeValue {
-      let end = range.start.seconds + range.duration.seconds
-      if end.isFinite && end >= 0 { buffered = end }
+    if let ranges = player.currentItem?.loadedTimeRanges {
+      for value in ranges {
+        let range = value.timeRangeValue
+        let start = range.start.seconds
+        let end = start + range.duration.seconds
+        if end.isFinite && end >= 0 {
+          if pos >= start && pos <= end {
+            buffered = end
+            break
+          }
+          buffered = max(buffered, end)
+        }
+      }
     }
-    emitEvent(.playbackProgress(position: currentTime, bufferedPosition: buffered, duration: duration))
+    emitEvent(.playbackProgress(position: pos, bufferedPosition: buffered, duration: duration))
   }
 
-  func emitPlaybackState(_ state: PlaybackStateValue, error: String? = nil) {
-    if state == lastReportedState && error == nil { return }
+  func emitPlaybackState(_ state: PlaybackStateValue) {
+    if state == lastReportedState { return }
     lastReportedState = state
-    emitEvent(.playbackStateChanged(state: state, error: error))
+    emitEvent(.playbackStateChanged(state: state))
   }
 
   func emitIsPlayingIfChanged(_ playing: Bool) {
@@ -324,20 +401,13 @@ extension AudioPlaylist: AVPlayerItemMetadataOutputPushDelegate {
     #if os(iOS) && canImport(CarPlay)
     CarPlayManager.shared.setActiveTrackId(source.id)
     #endif
-    let meta = Metadata(title: source.title, artist: source.artist, album: source.album, artwork: source.artwork)
-    metadata = meta
-    if isActiveForLockScreen {
-      MediaController.shared.updateNowPlayingInfo(for: self)
-    }
-    emitMetadataChanged(meta)
+    let meta = Metadata(title: source.title, artist: source.artist, album: source.album, artwork: source.artwork, isFavorite: source.isFavorite)
+    applyMetadata(meta)
+    emitProgress()
   }
 
   func emitMetadataChanged(_ metadata: Metadata) {
     emitEvent(.metadataChanged(metadata: metadata))
-  }
-
-  func emitRemoteEvent(_ event: RemotePlayerEvent) {
-    emitEvent(event.asTrackPlayerEvent)
   }
 
   private static func classifyError(_ error: NSError?) -> PlaybackErrorCode {
