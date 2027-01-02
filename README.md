@@ -2,13 +2,13 @@
 
 [![npm version](https://img.shields.io/npm/v/expo-track-player)](https://www.npmjs.com/package/expo-track-player)
 [![npm downloads](https://img.shields.io/npm/dm/expo-track-player)](https://www.npmjs.com/package/expo-track-player)
-[![Platforms](https://img.shields.io/badge/platforms-Android%20%7C%20iOS%20%7C%20Web-000020)](https://lakhindarpal.github.io/expo-track-player)
-[![Expo](https://img.shields.io/badge/expo-SDK%2058-000020?logo=expo&logoColor=white)](https://lakhindarpal.github.io/expo-track-player/guides/getting-started)
+[![Platforms](https://img.shields.io/badge/platforms-Android%20%7C%20iOS%20%7C%20Web-000020)](https://expo-track-player.js.org)
+[![Expo](https://img.shields.io/badge/expo-SDK%2058-000020?logo=expo&logoColor=white)](https://expo-track-player.js.org/guides/getting-started)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue)](./LICENSE)
 
 A modern, playback-only audio player module for Expo (iOS, Android, and Web) built with Expo Modules, Media3 (`ExoPlayer` + `DefaultPreloadManager`), `AVQueuePlayer`, and HTML5 Audio + Media Session.
 
-**[Read the Full Documentation →](https://lakhindarpal.github.io/expo-track-player)**
+**[Read the Full Documentation →](https://expo-track-player.js.org)**
 
 ## Features
 
@@ -119,19 +119,19 @@ export function MiniPlayer() {
 
 ## Documentation
 
-Full guides, platform behavior notes, and JSDoc-generated TypeScript API reference are available at **[lakhindarpal.github.io/expo-track-player](https://lakhindarpal.github.io/expo-track-player)**:
+Full guides, platform behavior notes, and JSDoc-generated TypeScript API reference are available at **[expo-track-player.js.org](https://expo-track-player.js.org)**:
 
-- **[Getting Started](https://lakhindarpal.github.io/expo-track-player/guides/getting-started)** — installation, config plugin options, setup, and remote controls
-- **[Playback & Queue](https://lakhindarpal.github.io/expo-track-player/guides/playback-and-queue)** — queue mutations, shuffle `playbackOrder`, repeat modes, and hooks
-- **[Autoplay](https://lakhindarpal.github.io/expo-track-player/guides/autoplay)** — gapless `RepeatMode.Autoplay` and `useAutoplayTrack()`
-- **[Dynamic Sources](https://lakhindarpal.github.io/expo-track-player/guides/dynamic-sources)** — lazy URIs, `expiresAt` refresh, and 401/403/410 retries
-- **[Sleep Timer](https://lakhindarpal.github.io/expo-track-player/guides/sleep-timer)** — duration & track countdowns and edge cases
-- **[Snapshots](https://lakhindarpal.github.io/expo-track-player/guides/snapshots)** — saving and restoring playback state
-- **[Remote Controls & Cars](https://lakhindarpal.github.io/expo-track-player/guides/remote-controls-and-cars)** — Android Auto, CarPlay, AirPlay, and custom metadata
-- **[Live Streams & ICY](https://lakhindarpal.github.io/expo-track-player/guides/live-streams-and-icy)** — HLS/radio streams and ICY timed metadata
-- **[Web Support](https://lakhindarpal.github.io/expo-track-player/guides/web)** — browser capabilities and caveats
-- **[API Reference](https://lakhindarpal.github.io/expo-track-player/api)** — complete `TrackPlayer`, events, hooks, components, and types
-- **LLM Docs:** [`/llms.txt`](https://lakhindarpal.github.io/expo-track-player/llms.txt) · [`/llms-full.txt`](https://lakhindarpal.github.io/expo-track-player/llms-full.txt)
+- **[Getting Started](https://expo-track-player.js.org/guides/getting-started)** — installation, config plugin options, setup, and remote controls
+- **[Playback & Queue](https://expo-track-player.js.org/guides/playback-and-queue)** — queue mutations, shuffle `playbackOrder`, repeat modes, and hooks
+- **[Autoplay](https://expo-track-player.js.org/guides/autoplay)** — gapless `RepeatMode.Autoplay` and `useAutoplayTrack()`
+- **[Dynamic Sources](https://expo-track-player.js.org/guides/dynamic-sources)** — lazy URIs, `expiresAt` refresh, and 401/403/410 retries
+- **[Sleep Timer](https://expo-track-player.js.org/guides/sleep-timer)** — duration & track countdowns and edge cases
+- **[Snapshots](https://expo-track-player.js.org/guides/snapshots)** — saving and restoring playback state
+- **[Remote Controls & Cars](https://expo-track-player.js.org/guides/remote-controls-and-cars)** — Android Auto, CarPlay, AirPlay, and custom metadata
+- **[Live Streams & ICY](https://expo-track-player.js.org/guides/live-streams-and-icy)** — HLS/radio streams and ICY timed metadata
+- **[Web Support](https://expo-track-player.js.org/guides/web)** — browser capabilities and caveats
+- **[API Reference](https://expo-track-player.js.org/api)** — complete `TrackPlayer`, events, hooks, components, and types
+- **LLM Docs:** [`/llms.txt`](https://expo-track-player.js.org/llms.txt) · [`/llms-full.txt`](https://expo-track-player.js.org/llms-full.txt)
 
 ## Agent Skills
 

@@ -9,7 +9,7 @@ const distPublicDir = path.join(docsRoot, "dist", "public");
 const skillDir = path.join(repoRoot, "skills", "expo-track-player");
 const refsDir = path.join(skillDir, "references");
 const siteBaseUrl = (
-  process.env.SITE_URL || "https://lakhindarpal.github.io/expo-track-player"
+  process.env.SITE_URL || "https://expo-track-player.js.org"
 ).replace(/\/$/, "");
 
 const API_GROUPS = [

@@ -1,4 +1,4 @@
-{
+  {
   "name": "expo-track-player",
   "version": "0.1.1",
   "description": "Feature-rich audio playback library for Expo",
@@ -33,7 +33,7 @@
     "sleep-timer",
     "track-player"
   ],
-  "homepage": "https://lakhindarpal.github.io/expo-track-player",
+  "homepage": "https://expo-track-player.js.org",
   "bugs": {
     "url": "https://github.com/LakhindarPal/expo-track-player/issues"
   },

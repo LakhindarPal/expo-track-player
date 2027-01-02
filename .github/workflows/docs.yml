@@ -39,7 +39,7 @@ jobs:
 
       - name: Typecheck & build docs
         env:
-          SITE_URL: ${{ steps.pages.outputs.base_url || 'https://lakhindarpal.github.io/expo-track-player' }}
+          SITE_URL: ${{ steps.pages.outputs.base_url || 'https://expo-track-player.js.org' }}
         run: |
           bun run docs:tsc
           bun run docs:build

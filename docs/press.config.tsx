@@ -1,4 +1,4 @@
-import { defineDocs } from "fumadocs-mdx/macro";
+  import { defineDocs } from "fumadocs-mdx/macro";
 import { createPress, type HeadTag } from "fumapress";
 import { linkValidationPlugin } from "fumapress/plugins/link-validation";
 import { metaSchema, pageSchema } from "fumapress/schema";
@@ -21,7 +21,7 @@ export default createPress({ docs: docs.toFumadocsSource() })
   .config({
     site: {
       name: "expo-track-player",
-      baseUrl: process.env.SITE_URL || "https://lakhindarpal.github.io/expo-track-player",
+      baseUrl: process.env.SITE_URL || "https://expo-track-player.js.org",
       git: {
         provider: "github",
         user: "LakhindarPal",

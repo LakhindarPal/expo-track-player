@@ -19,7 +19,7 @@ Playback-only audio module for Expo built on Expo Modules:
 - **iOS:** `AVQueuePlayer` + `MPNowPlayingInfoCenter` + CarPlay (iOS 16.4+)
 - **Web:** HTML5 `<audio>` (preload swap) + `navigator.mediaSession`
 
-Docs & full source: https://lakhindarpal.github.io/expo-track-player
+Docs & full source: https://expo-track-player.js.org
 
 ## Do Not Confuse with `react-native-track-player`
 
